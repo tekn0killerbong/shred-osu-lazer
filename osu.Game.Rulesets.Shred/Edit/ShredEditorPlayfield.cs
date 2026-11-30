@@ -85,15 +85,6 @@ namespace osu.Game.Rulesets.Shred.Edit
 			return new Vector2(Skin.ColumnWidth[fret - 1], Skin.NoteHeight) * Unit;
 		}
 		protected override HitObjectContainer CreateHitObjectContainer() => new ShredHitObjectContainer();
-		public void SetFretPressed(int row, int fret, bool pressed)
-		{
-			receptors[row, fret]?.SetPressed(pressed);
-		}
-		public void ResetFretPresses()
-		{
-			for (int row = 0; row < 2; row++)
-				for (int fret = 0; fret < 5; fret++) SetFretPressed(row, fret, false);
-		}
 		// Equal real-time velocity along the horizontal and angled lanes.
 		public float WhamTravel => Travel(0).Length;
 		public Vector2 Travel(int row) => Skin.Direction(row) * Skin.ScrollLength * MovementUnit;
@@ -220,7 +211,13 @@ namespace osu.Game.Rulesets.Shred.Edit
 			else minY = Math.Max(minY, receptorY - size.Y / 2);
 			if (local.Y < minY || local.Y > maxY) return false;
 			float centreX = head.X + (local.Y - head.Y) * direction.X / direction.Y;
-			return Math.Abs(local.X - centreX) <= size.X / 2 && !tailHeadContains(note, screen);
+            if (note.IsOpenLong && !HeadContains(note, screen))
+            {
+                centreX += (ShredNoteVisual.OpenSustainCentre(Skin) - Skin.OpenCentre) * Unit;
+                size.X = ShredNoteVisual.OpenSustainWidth(Skin) * Unit;
+            }
+			return Math.Abs(local.X - centreX) <= size.X / 2 && !tailHeadContains(note, screen)
+                && !coveredByFrettedNote(note, screen);
 		}
 
         // A later head owns its entire visible surface, even when the sustain
@@ -254,6 +251,17 @@ namespace osu.Game.Rulesets.Shred.Edit
             return beatmap.HitObjects.OfType<ShredHitObject>().Any(n => isHeadAtTail(note, n) && HeadContains(n, screen));
         }
 
+        public double TailInteractionStart(ShredHitObject note)
+            => Math.Max(note.StartTime, ShredGridTicks.BeforeByBeats(beatmap.ControlPointInfo, note.EndTime, 3.0 / 16));
+
+        // OPEN heads and extensions yield to the fretted notes covering them.
+        // Match that input priority even when the OPEN is already selected.
+        // Fret bodies and their resize zones must remain directly reachable.
+        private bool coveredByFrettedNote(ShredHitObject note, Vector2 screen)
+            => note.IsOpen
+                && beatmap.HitObjects.OfType<ShredHitObject>().Any(other => !other.IsWham && other.Fret > 0
+                    && other.Row == note.Row && (NoteContains(other, screen) || EndHandleContains(other, screen)));
+
 		public bool EndHandleContains(ShredHitObject note, Vector2 screen)
 		{
 			if (!note.IsLong || note.EndTime < CurrentTime || note.EndTime > LastVisibleTime || !ContainsScreen(screen)) return false;
@@ -271,6 +279,11 @@ namespace osu.Game.Rulesets.Shred.Edit
             {
                 Vector2 centre = PositionAt(note.Column, note.EndTime);
                 Vector2 size = NoteSize(note.Fret);
+                if (note.IsOpenLong)
+                {
+                    centre.X += (ShredNoteVisual.OpenSustainCentre(Skin) - Skin.OpenCentre) * Unit;
+                    size.X = ShredNoteVisual.OpenSustainWidth(Skin) * Unit;
+                }
                 Vector2 direction = Skin.Direction(note.Row);
                 if (Math.Abs(direction.Y) < 0.0001f) return false;
                 float dy = local.Y - centre.Y;
@@ -280,15 +293,13 @@ namespace osu.Game.Rulesets.Shred.Edit
                 halfHeadTime = size.Y / 2 / Math.Abs(Travel(note.Row).Y) * VisibleTime;
             }
             if (time > note.EndTime + halfHeadTime || time < note.StartTime || HeadContains(note, screen)) return false;
-            bool occupied = beatmap.HitObjects.OfType<ShredHitObject>().Any(n => isHeadAtTail(note, n));
-            double to = note.EndTime + (occupied ? -halfHeadTime : halfHeadTime);
-            // Start at the common 1/4 tick before the note's visible near edge,
-            // or before the bare LN endpoint. This keeps the handle available
-            // when zooming out makes a head wider than one subdivision.
-            double from = Math.Max(note.StartTime, ShredGridTicks.Previous(beatmap.ControlPointInfo, 4,
-                occupied ? to : note.EndTime));
+            double to = note.EndTime + halfHeadTime;
+            // Always reserve the final 3/16 beat, independent of the displayed
+            // subdivision and the endpoint's alignment. An overlapping head
+            // keeps its full surface; the narrow side wings remain reachable.
+            double from = TailInteractionStart(note);
             if (time < from - 0.001) return false;
-            return time <= to && !tailHeadContains(note, screen);
+            return time <= to && !tailHeadContains(note, screen) && !coveredByFrettedNote(note, screen);
 		}
 
 		// A dragged LN may have its actual head outside the visible editing area.
@@ -342,10 +353,12 @@ namespace osu.Game.Rulesets.Shred.Edit
 					AddInternal(lanes[row, fret - 1]);
 					receptors[row, fret - 1] = new ShredGlyph(colour, shear: Skin.Shear(row)) { Origin = Anchor.Centre };
 					AddInternal(receptors[row, fret - 1]);
+
 				}
 				cursors[row] = new Box { Height = 2, Colour = Color4.Yellow };
 				grid.Add(cursors[row]);
 			}
+			AddInternal(((ShredHitObjectContainer)HitObjectContainer).OpenSustainUnderlay);
 			AddInternal(HitObjectContainer);
 		}
         // Allocate only the lines a view has needed, then reuse them while scrolling.

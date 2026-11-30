@@ -33,9 +33,9 @@ namespace osu.Game.Rulesets.Shred.Edit
 		Pick,
 		[Description("Hammer-pull")]
 		HammerPull,
-		[Category("Shred"), Description("Empty step")]
+		[Category("Shred"), Description("Forward step")]
 		EmptyStep,
-		[Category("Shred"), Description("Empty step 2")]
+		[Category("Shred"), Description("Forward step 2")]
 		EmptyStepAlternate,
 		[Category("Shred"), Description("Cycle grid spacing")]
 		CycleGridSpacing = 8,
@@ -51,7 +51,7 @@ namespace osu.Game.Rulesets.Shred.Edit
         IncreaseGridType = 14,
         [Category("Shred"), Description("Decrease grid type")]
         DecreaseGridType = 13,
-		[Category("Shred"), Description("Empty step (navigation)")]
+		[Category("Shred"), Description("Forward step (navigation)")]
 		EmptyStepNavigation = 15
 	}
 	[Cached]
@@ -84,6 +84,12 @@ namespace osu.Game.Rulesets.Shred.Edit
 		}
 		public ShredEditorPlayback Playback { get; private set; }
         private Compatibility.ShredEditorSession editorSession;
+        internal Compatibility.ShredEditorHistory RecorderHistory => editorSession?.History;
+        internal void SeekRecorderPosition(double position)
+        {
+            if (RecorderHistory != null) RecorderHistory.SeekRecorderPosition(position);
+            else EditorClock.SeekSmoothlyTo(position);
+        }
         protected override void UpdateAfterChildren()
         {
             base.UpdateAfterChildren();
@@ -113,7 +119,10 @@ namespace osu.Game.Rulesets.Shred.Edit
         {
             EditorBeatmap.BeginChange();
 			note.HeadSnapDivisor = CurrentSnapDivisor;
-			note.TailSnapDivisor = CurrentSnapDivisor;
+            // A constrained OPEN tail may end on a different subdivision from
+            // the active grid. Keep the endpoint provenance chosen while dragging.
+            if (!note.IsLong || note.TailSnapDivisor <= 0)
+				note.TailSnapDivisor = CurrentSnapDivisor;
             placementChange = note;
             TrimSustainsAt(note);
         }
@@ -169,6 +178,8 @@ namespace osu.Game.Rulesets.Shred.Edit
             }
         }
 		public double SnapTime(double time) => Grid.SnapTime(time);
+        public ShredHitObject NextOpenHead(ShredHitObject note)
+            => ShredEditorOperations.NextOpenHead(note, EditorBeatmap.HitObjects.OfType<ShredHitObject>());
 		public SnapResult Snap(Vector2 screen, bool wham = false)
 		{
 			if (wham)
@@ -216,14 +227,20 @@ namespace osu.Game.Rulesets.Shred.Edit
             if (PlacementActive == PlacementState.Active)
             {
                 dragging |= (screen - downScreen).LengthSquared >= 9;
-                if (dragging && (Note.Fret != 0 || Note.IsWham)) composer.Grid.ScrollAtEdge(screen, column, Time.Elapsed);
+                if (dragging) composer.Grid.ScrollAtEdge(screen, column, Time.Elapsed);
                 double end = Math.Max(0, composer.SnapTime(composer.Grid.TimeAt(screen, column)));
-                if (dragging && (Note.Fret != 0 || Note.IsWham))
+                if (dragging)
                 {
                     Note.StartTime = Math.Max(0, Math.Min(start, end));
                     Note.Duration = Math.Abs(end - start);
 					Note.TailSnapDivisor = composer.CurrentSnapDivisor;
                     if (Note.IsWham) Note.Duration = Math.Max(composer.Grid.MinimumDuration(Note.StartTime), Note.Duration);
+                    var nextOpen = composer.NextOpenHead(Note);
+                    if (nextOpen != null && Note.EndTime > nextOpen.StartTime)
+                    {
+                        Note.Duration = nextOpen.StartTime - Note.StartTime;
+                        Note.TailSnapDivisor = nextOpen.HeadSnapDivisor;
+                    }
                     RefreshDuration();
                 }
                 result = new SnapResult(composer.Grid.ToScreenSpace(composer.Grid.PositionAt(column, Note.StartTime)), Note.StartTime, composer.Grid);
@@ -553,6 +570,12 @@ namespace osu.Game.Rulesets.Shred.Edit
                     included |= rowIncluded && ShredMarquee.IntersectsColumn(note.StartTime, note.EndTime,
                         range.from, range.to, selectionColumnCentres[note.Fret],
                         left, right, composer.Grid.NoteSize(note.Fret).X / 2);
+                    // Sweeping over the tail alone must not also select the LN
+                    // beneath a later head. Include it only after crossing the
+                    // same 3/16 boundary used for resizing (or reaching its head).
+                    if (included && note.IsLong && range.from > note.StartTime + 0.5
+                        && range.from >= composer.Grid.TailInteractionStart(note) - 0.001)
+                        included = false;
 				}
 				else
 				{

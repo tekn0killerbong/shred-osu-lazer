@@ -20,6 +20,7 @@ namespace osu.Game.Rulesets.Shred.Compatibility
         private void load(osu.Framework.Platform.Storage storage, BeatmapManager manager, RealmAccess realm, Bindable<WorkingBeatmap> beatmap, INotificationOverlay notifications, osu.Framework.Platform.GameHost game)
         {
             ShredLegacyExport.Install(manager, storage);
+            ShredNativeImport.Install(manager, storage, realm);
             ShredAutoImport.Install(manager, realm, game, beatmap);
             Add(new SettingsButtonV2
             {
@@ -45,6 +46,7 @@ namespace osu.Game.Rulesets.Shred.Compatibility
                             ?? throw new InvalidOperationException("The osu!standard ruleset could not be found.");
                         // Create a separate empty difficulty via the stock mode-0 writer;
                         // leave the selected source's notes and identity untouched.
+                        ShredNativeAuxiliary.RestoreSkin(reference);
                         var created = manager.CreateNewDifficulty(selected.BeatmapSet, reference, standard);
                         realm.Write(r =>
                         {
@@ -74,7 +76,13 @@ namespace osu.Game.Rulesets.Shred.Compatibility
                     var info = manager.QueryBeatmap(b => b.ID == selected.BeatmapInfo.ID)
                         ?? throw new InvalidOperationException("Select an imported beatmap in song select.");
                     var fresh = manager.GetWorkingBeatmap(info, refetch: true);
-                    var selection = ShredNativeIdentity.Validate(fresh.BeatmapInfo, fresh.Beatmap);
+                    var decoded = ShredNativeIdentity.ReadVerifiedSource(fresh);
+                    if (native && info.Ruleset.ShortName == "osu" && ShredNativeIdentity.IsUnnamedEmpty(info)
+                        && !ShredAutoImport.IsAuthored(decoded))
+                        throw new InvalidOperationException("This is an empty osu!standard difficulty. Select the named Shred difficulty from the same song.");
+                    if (!native && ShredNativeFormat.IsNative(decoded))
+                        throw new InvalidOperationException("This file is native Shred. Standard classification is only available for older compatibility files.");
+                    var selection = ShredNativeIdentity.Validate(fresh.BeatmapInfo, decoded);
                     realm.Write(r =>
                     {
                         ShredNativeIdentity.ApplyInTransaction(r, selection, native);

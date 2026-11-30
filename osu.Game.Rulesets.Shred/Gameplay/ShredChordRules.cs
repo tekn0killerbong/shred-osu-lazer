@@ -39,7 +39,9 @@ namespace osu.Game.Rulesets.Shred.Gameplay
             if (before == after || !IsExact(after, required, sustaining, direction)) return false;
             if (required == 0) return !pressed && before != 0 && after == 0;
             if (pressed) return ((after & ~before) & required) != 0;
-            return !IsExact(before, required, sustaining, direction);
+            // Any real release may reveal the held target chord. The target
+            // still has to satisfy the ordinary fret eligibility rules.
+            return (before & ~after) != 0;
         }
     }
 
@@ -53,13 +55,38 @@ namespace osu.Game.Rulesets.Shred.Gameplay
 
         public void Press(int fret, int heldBefore, int row = 0)
         {
+            updateDirection(fret, heldBefore, row);
+            rowPressOrder[row, fret] = ++nextOrder;
+        }
+
+        public void Release(int fret, int heldAfter, int row = 0)
+        {
+            // A release can reverse the neck direction just like a press. Keep
+            // press order intact: same-row fret eligibility is unchanged.
+            updateDirection(fret, heldAfter, row);
+        }
+
+        private void updateDirection(int fret, int held, int row)
+        {
             // Compare against the most recent fret STILL held, never a released key.
             int reference = -1;
             for (int i = 0; i < 5; i++)
-                if ((heldBefore & (1 << i)) != 0 && (reference < 0 || rowPressOrder[row, i] > rowPressOrder[row, reference]))
+                if ((held & (1 << i)) != 0 && (reference < 0 || rowPressOrder[row, i] > rowPressOrder[row, reference]))
                     reference = i;
             if (reference >= 0 && reference != fret) rowDirection[row] = fret > reference ? 1 : -1;
-            rowPressOrder[row, fret] = ++nextOrder;
+        }
+
+        public bool IsCrossRowPullOff(int before, int after, int required, int exempt, int row)
+        {
+            if ((before & ~after) == 0) return false;
+            // OPEN has no fret position. Its own row must still be open when
+            // the destination is checked, just as with a same-row OPEN HP.
+            if (required == 0) return true;
+            // Project only the destination's fret positions onto the source
+            // row to check the release direction. Its remaining frets must be
+            // behind the target, not between it and the released side. The
+            // destination still performs its independent held-fret check.
+            return ShredChordRules.IsExact(after | required, required, exempt, DirectionFor(row));
         }
 
         // New presses outrank older holds on either side, even when reversing
@@ -89,7 +116,9 @@ namespace osu.Game.Rulesets.Shred.Gameplay
             if (before == after || !IsExact(after, required, sustaining, row)) return false;
             if (required == 0) return !pressed && before != 0 && after == 0;
             if (pressed) return ((after & ~before) & required) != 0;
-            return !IsExact(before, required, sustaining, row);
+            // Releasing an older allowed fret also counts as a pull-off.
+            // Do not require the target to have been inaccessible beforehand.
+            return (before & ~after) != 0;
         }
         public long PressOrder(int fret, int row = 0) => fret == 0 ? long.MinValue : rowPressOrder[row, fret - 1];
 

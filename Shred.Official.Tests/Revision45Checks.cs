@@ -17,20 +17,21 @@ using osu.Game.Rulesets.Objects.Legacy;
 
 internal static class Revision45Checks
 {
+	// Current v0.2.0 attachments, bundled byte-for-byte (16-bit PCM).
 	public static readonly (string name, string hash, double ms)[] Files =
 	{
-		("drum-hitclap", "ea40ce0bf521c96a4de67e7026edbc80dabe86d0b7ba06425c18c022181fd1ab", 1323.990929705215),
-		("drum-hitfinish", "517fec0bc24ee54ef25c586d7af2db877d674ba29d961e6c6b2dd161991c40a4", 1370.272108843537),
-		("drum-hitnormal", "d9f73d7b8c4391d1c7c9612a99e93b569490b7112b21aaab400516a65325590e", 1562.879818594104),
-		("drum-hitwhistle", "3b7501a2b1eaf9093defcaf221b18d56ee806c411a5623ce639e4127e078fd6f", 1224.489795918367),
-		("normal-hitclap", "5abaf7fbc747754a96fa0ffb697cf280b4650541364c6d10aa6f78daf7d006ca", 1632.698412698413),
-		("normal-hitfinish", "b945baedb8816d780904048a6e6cd58c3b818146842abc1c30f66340489f841f", 2003.605442176871),
-		("normal-hitnormal", "f34643fa0a6b1b44cf0e0ad7cd2356c376bff8afdb0664eb5b2dab17c0e2fe57", 1442.426303854875),
-		("normal-hitwhistle", "878e67b1c08fbf016a0386220eb62e9981d171c04d1e4736f27ce4948504b8aa", 1265.804988662132),
-		("soft-hitclap", "628697429b388ff39b2a3250f8dc2bba83f3c67d1c5bb694c7e86a9e4d805773", 1144.195011337868),
+		("drum-hitclap", "f3c1be2c06e216bec53a91871a7d3984f4564d822a135f7aa9d616c8e268c4cc", 1323.9909297052154),
+		("drum-hitfinish", "97985fe44c085ff1dd140eaceaa2b5cdb9b8b8e6418eb7121bdd52118008e599", 1370.2721088435374),
+		("drum-hitnormal", "8b7334e3c2935d75be0bc33588f0602a3fbdb49a894f385f111b46da2672745c", 1562.8798185941043),
+		("drum-hitwhistle", "ddb0cb0013f11bdb1da849995fdd760ad978db7a87065e1afd50d607d66dc0f0", 1224.4897959183675),
+		("normal-hitclap", "5abaf7fbc747754a96fa0ffb697cf280b4650541364c6d10aa6f78daf7d006ca", 1632.6984126984128),
+		("normal-hitfinish", "b945baedb8816d780904048a6e6cd58c3b818146842abc1c30f66340489f841f", 2003.6054421768706),
+		("normal-hitnormal", "f34643fa0a6b1b44cf0e0ad7cd2356c376bff8afdb0664eb5b2dab17c0e2fe57", 1442.4263038548752),
+		("normal-hitwhistle", "878e67b1c08fbf016a0386220eb62e9981d171c04d1e4736f27ce4948504b8aa", 1265.8049886621313),
+		("soft-hitclap", "628697429b388ff39b2a3250f8dc2bba83f3c67d1c5bb694c7e86a9e4d805773", 1144.1950113378684),
 		("soft-hitfinish", "869bce5cd484883fe920134dda187bd19c84e5211512950e14d41646a15c10a0", 1291.859410430839),
-		("soft-hitnormal", "5a51a71fd693aa3beed4fc07775a4d6c07f74228fac29234dc591417a0b61069", 1150.385487528345),
-		("soft-hitwhistle", "7d7f2993a02a56353d7e66ce883e9d6481416359112bccb978dd7a0d898b55b3", 1225.873015873016),
+		("soft-hitnormal", "5a51a71fd693aa3beed4fc07775a4d6c07f74228fac29234dc591417a0b61069", 1150.3854875283446),
+		("soft-hitwhistle", "7d7f2993a02a56353d7e66ce883e9d6481416359112bccb978dd7a0d898b55b3", 1225.8730158730157),
 	};
 	public static void Check(bool ok, string label)
 	{
@@ -45,7 +46,7 @@ internal static class Revision45Checks
 		{
 			var data = resources.Get("Samples/Gameplay/" + file.name + ".wav");
 			Check(data != null && Convert.ToHexString(SHA256.HashData(data)).Equals(file.hash, StringComparison.OrdinalIgnoreCase),
-				file.name + " bundled WAV has the expected hash (Drum repacked without DSP in v63)");
+				file.name + " bundled WAV exactly matches the current v0.2.0 attachment");
 		}
 		Check(!ShredDefaultSkinTransformer.HasBundledSample(new ConvertHitObjectParser.FileHitSampleInfo("custom.wav", 100)), "file hitsounds retain native lookup");
 		Check(!ShredDefaultSkinTransformer.HasBundledSample(new HitSampleInfo("sliderslide")), "other gameplay sounds retain native lookup");

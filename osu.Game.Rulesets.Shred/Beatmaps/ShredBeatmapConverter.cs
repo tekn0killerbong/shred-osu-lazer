@@ -10,7 +10,18 @@ namespace osu.Game.Rulesets.Shred.Beatmaps
 	public class ShredBeatmapConverter : BeatmapConverter<ShredHitObject>
 	{
         private readonly RulesetInfo targetRuleset;
-		public ShredBeatmapConverter(IBeatmap beatmap, Ruleset ruleset) : base(beatmap, ruleset) { targetRuleset = ruleset.RulesetInfo; }
+#if SHRED_OFFICIAL
+        private readonly bool nativeInput;
+#endif
+		public ShredBeatmapConverter(IBeatmap beatmap, Ruleset ruleset) : base(beatmap, ruleset)
+        {
+            targetRuleset = ruleset.RulesetInfo;
+#if SHRED_OFFICIAL
+            // The base converter clones the map before calling ConvertBeatmap.
+            // Capture the decoder provenance before that shallow clone.
+            nativeInput = Compatibility.ShredNativeFormat.IsNative(beatmap);
+#endif
+        }
 		protected override Beatmap<ShredHitObject> ConvertBeatmap(IBeatmap original, CancellationToken cancellationToken)
 		{
 			Beatmap<ShredHitObject> converted = base.ConvertBeatmap(original, cancellationToken);
@@ -30,7 +41,18 @@ namespace osu.Game.Rulesets.Shred.Beatmaps
             );
             if (authored)
             {
-				ShredGridTiming.Repair(converted.HitObjects.Where(n => !ShredObjectSnap.HasGrid(n)), converted.ControlPointInfo);
+#if SHRED_OFFICIAL
+                if (nativeInput)
+                {
+                    // Native timestamps are already authoritative. An absent
+                    // subdivision is editor provenance to infer, not evidence
+                    // of the sub-ms damage repaired in historical carriers.
+                    foreach (ShredHitObject note in converted.HitObjects)
+                        ShredObjectSnap.Initialise(note, converted.ControlPointInfo);
+                }
+                else
+#endif
+					ShredGridTiming.Repair(converted.HitObjects.Where(n => !ShredObjectSnap.HasGrid(n)), converted.ControlPointInfo);
 				foreach (ShredHitObject note in converted.HitObjects) ShredGridTiming.PreserveTiming(note);
             }
             converted.HitObjects = ShredCoincidentHeads.RemoveDuplicates(converted.HitObjects);

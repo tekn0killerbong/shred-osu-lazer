@@ -109,8 +109,7 @@ namespace osu.Game.Rulesets.Shred
 				|| !double.IsFinite(note.Duration) || note.Duration < 0
 				|| note.HeadSnapDivisor < 0 || note.HeadSnapDivisor > ShredObjectSnap.MaximumProvenanceDivisor
 				|| note.TailSnapDivisor < 0 || note.TailSnapDivisor > ShredObjectSnap.MaximumProvenanceDivisor
-				|| (note.IsWham && (!note.IsLong || note.Row != 0 || note.Fret != 0))
-				|| (!note.IsWham && note.Fret == 0 && note.IsLong))
+				|| (note.IsWham && (!note.IsLong || note.Row != 0 || note.Fret != 0)))
 				throw new FormatException("Invalid Shred note.");
 		}
 	}

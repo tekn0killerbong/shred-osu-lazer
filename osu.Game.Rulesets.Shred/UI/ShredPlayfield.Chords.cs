@@ -7,6 +7,7 @@ using osu.Game.Rulesets.Shred.Gameplay;
 using osu.Game.Rulesets.Shred.Input;
 using osu.Game.Rulesets.Shred.Objects;
 using osu.Game.Rulesets.Shred.Objects.Drawables;
+using osu.Game.Rulesets.Shred.Replays;
 
 namespace osu.Game.Rulesets.Shred.UI
 {
@@ -16,6 +17,8 @@ namespace osu.Game.Rulesets.Shred.UI
         private double completedPressTime = double.NegativeInfinity;
         private double completedPressWindow;
         private int completedPressKeys;
+        private int completedOpenRows;
+        private double completedChordTime;
         private int fullMembers;
         private int fullAnchor;
         private int fullPressMask;
@@ -27,6 +30,20 @@ namespace osu.Game.Rulesets.Shred.UI
 
         private bool freeHammerPull(DrawableShredHitObject note)
             => chordInputs.TryGetValue(note, out var input) && !input.picked;
+
+        // This is a row-local chord shape: picks play its OPEN while the
+        // superimposed HPs keep their independent fret gestures and full score.
+        // A fretted Pick member still needs the ordinary counted-pick path.
+        private static bool usesOpenPicking(IEnumerable<DrawableShredHitObject> chord)
+            => chord.Any(n => n.HitObject.IsOpen)
+                && chord.All(n => n.HitObject.IsOpen || n.HitObject.Articulation == ShredPracticeArticulation.HammerPull);
+
+        private static bool supportsFullStrum(IEnumerable<DrawableShredHitObject> chord)
+            => chord.GroupBy(n => n.HitObject.Row).All(row => usesOpenPicking(row)
+                || row.All(n => n.HitObject.Articulation == ShredPracticeArticulation.Pick));
+
+        private static int fullStrumPickCount(IEnumerable<DrawableShredHitObject> chord)
+            => chord.GroupBy(n => n.HitObject.Row).Sum(row => usesOpenPicking(row) ? 1 : row.Count());
 
         private DrawableShredHitObject[] chordAt(DrawableShredHitObject note)
             => AllHitObjects.OfType<DrawableShredHitObject>()
@@ -51,19 +68,29 @@ namespace osu.Game.Rulesets.Shred.UI
             var chord = chordAt(note);
             if (chord.Any(n => n.HeadJudged && !n.HeadHit)) return false;
             if (chord.Any(n => !n.HeadJudged && !chordInputs.ContainsKey(n))) return fresh;
+            // Ordinary Open sustains need their row's contact. A paired LN
+            // return may instead use its still-held full-strum anchor.
+            if (chord.Any(n => n.HitObject.IsOpenLong && !hasOpenSustainContact(n))) return fresh;
             double judgementTime = chord.Where(chordInputs.ContainsKey).Max(n => chordInputs[n].time);
             if (chord.Any(n => !n.HitObject.TimingWindows.ResultFor(judgementTime - n.HitObject.StartTime).IsHit())) return fresh;
             rememberCompletedChord(chord);
             // Commit only after every member, including the other row, is ready.
             foreach (var member in chord.Where(n => !n.HeadJudged))
-                member.CommitHead(judgementTime, chordInputs[member].picked);
+            {
+                member.CommitHead(judgementTime, chordInputs[member].picked, canCommitSharedOpenSustain(member));
+                recordFullStrumState(member);
+            }
             for (int row = 0; row < 2; row++)
             {
                 if (armed[row]?.Intersect(chord).Any() != true) continue;
                 armed[row] = null;
                 armedPickCount[row] = 0;
             }
-            foreach (var member in chord) chordInputs.Remove(member);
+            foreach (var member in chord)
+            {
+                chordInputs.Remove(member);
+                pendingSharedOpenSustains.Remove(member);
+            }
             return fresh;
         }
 
@@ -80,6 +107,10 @@ namespace osu.Game.Rulesets.Shred.UI
             completedPressTime = Time.Current;
             completedPressWindow = chordGestureWindow(chord);
             completedPressKeys = keys;
+            completedChordTime = chord[0].HitObject.StartTime;
+            completedOpenRows = 0;
+            foreach (var row in chord.GroupBy(n => n.HitObject.Row))
+                if (usesOpenPicking(row)) completedOpenRows |= 1 << row.Key;
         }
         private bool isExcessChordPress(int bit)
         {
@@ -106,8 +137,16 @@ namespace osu.Game.Rulesets.Shred.UI
                 physical |= armedPhysicalPicks[row];
             }
             if (!completingFullStrum) fencePhysicalChord(chord, physical);
-            if (!regular || completingFullStrum || fullMembers != 0 || chord.Length < 2
-                || BitOperations.PopCount((uint)physical) != chord.Length || heldPickMask != physical) return;
+            bool twoRowOpen = chord.Any(n => n.HitObject.Row == 0) && chord.Any(n => n.HitObject.Row == 1)
+                && chord.GroupBy(n => n.HitObject.Row).All(row => usesOpenPicking(row)
+                    && row.Any(n => n.HitObject.IsOpen && n.HitObject.Articulation == ShredPracticeArticulation.Pick));
+            if ((!regular && !twoRowOpen) || completingFullStrum || fullMembers != 0 || chord.Length < 2
+                || heldPickMask != physical) return;
+            if (regular && BitOperations.PopCount((uint)physical) != chord.Length) return;
+            // A paired OPEN attack has paid both rows. Its return uses the
+            // whole gesture, just like a fretted chord, regardless of which
+            // row contains the single pick left held.
+            if (twoRowOpen && (pickCountForRow(physical, 0) == 0 || pickCountForRow(physical, 1) == 0)) return;
             fullMembers = physical;
             fullAnchor = 0;
             fullReturning = false;
@@ -122,7 +161,7 @@ namespace osu.Game.Rulesets.Shred.UI
         {
             var chord = chordAt(note);
             if (chord.Any(HasPendingPick)) return;
-            if (chord.Any(n => !n.HeadJudged && Time.Current < n.HitObject.StartTime + n.HitObject.TimingWindows.WindowFor(HitResult.Miss))) return;
+            if (chord.Any(n => !n.HeadJudged && !ShredInputJudgement.IsExpired(n.HitObject.TimingWindows, n.HeadOffset))) return;
             missChord(chord, Time.Current);
         }
         private void missChord(DrawableShredHitObject[] chord, double time)
@@ -132,6 +171,7 @@ namespace osu.Game.Rulesets.Shred.UI
             {
                 note.MissHead(time);
                 chordInputs.Remove(note);
+                pendingSharedOpenSustains.Remove(note);
             }
             for (int row = 0; row < 2; row++)
                 if (armed[row]?.Intersect(chord).Any() == true) { armed[row] = null; armedPickCount[row] = 0; }
@@ -143,11 +183,70 @@ namespace osu.Game.Rulesets.Shred.UI
             fullReturning = false;
             fullTarget = null;
         }
+
+        private void recordFullStrumState(DrawableShredHitObject note)
+        {
+            if (!note.HeadHit || note.HeadResult == null) return;
+            note.HeadResult.FullStrumMembers = fullMembers;
+            note.HeadResult.FullStrumAnchor = fullAnchor;
+            note.HeadResult.FullStrumReturning = fullReturning;
+            note.HeadResult.FullStrumStateTime = Time.Current;
+            note.HeadResult.FullStrumFrame = drawableRuleset.ShredReplayInput?.CurrentFrame;
+        }
+
+        private void restoreCompletedReplayStrum()
+        {
+            // A replay seek need not replay an attack whose head stays judged.
+            // Recover only a completed, still-matching phase; held keys alone
+            // never grant a new strum or credit an unfinished physical attack.
+            var last = AllHitObjects.OfType<DrawableShredHitObject>()
+                .Where(n => !n.HitObject.IsWham && n.HeadHit && n.HeadResult != null
+                    && n.HeadResult.TimeAbsolute <= Time.Current)
+                .OrderByDescending(n => n.HeadResult.TimeAbsolute).FirstOrDefault()?.HeadResult;
+            if (last == null || last.FullStrumMembers == 0 || last.FullStrumStateTime > Time.Current) return;
+            if (last.FullStrumReturning)
+            {
+                if (heldPickMask != last.FullStrumAnchor || last.FullStrumAnchor == 0) return;
+            }
+            else if (heldPickMask != last.FullStrumMembers) return;
+            if (!hasContinuousReplayPicks(last.FullStrumFrame, heldPickMask)) return;
+            fullMembers = last.FullStrumMembers;
+            fullAnchor = last.FullStrumAnchor;
+            fullReturning = last.FullStrumReturning;
+        }
+
+        private bool hasContinuousReplayPicks(ShredReplayFrame since, int expected)
+        {
+            var frames = drawableRuleset.ReplayScore?.Replay?.Frames;
+            var current = drawableRuleset.ShredReplayInput?.CurrentFrame;
+            if (frames == null || since == null || current == null) return false;
+            // Use frame identity as several physical edges can share a time.
+            // A release/repress in the intervening empty interval must not
+            // revive an old strum merely because the same keys are held now.
+            int first = frames.IndexOf(since);
+            int last = frames.IndexOf(current);
+            if (first < 0 || last < first) return false;
+            // Input handlers call this before applying the current edge.
+            if (current.Time == Time.Current && last > first) last--;
+            for (int i = first; i <= last; i++)
+            {
+                if (frames[i] is not ShredReplayFrame frame) return false;
+                int mask = 0;
+                foreach (var action in frame.Actions)
+                    if (ShredBindingProfile.TryDecode(action, out int row, out int key) && key >= 5)
+                        mask |= 1 << (row * 4 + key - 5);
+                if (mask != expected) return false;
+            }
+            return true;
+        }
         private void resetChordInput()
         {
             chordInputs.Clear();
+            pendingSharedOpenSustains.Clear();
             completedPressTime = double.NegativeInfinity;
             completedPressKeys = 0;
+            completedOpenRows = 0;
+            completedChordTime = 0;
             resetFullStrum();
             Array.Clear(armed, 0, armed.Length);
             Array.Clear(armedPickCount, 0, armedPickCount.Length);
@@ -163,8 +262,8 @@ namespace osu.Game.Rulesets.Shred.UI
                 || n.HitObject.Articulation != ShredPracticeArticulation.Pick)) return;
 
             // Keep ordinary attacks and split-chord shredding as the primary
-            // path. This exception supplies exactly one already-held pick;
-            // every other pick must have been pressed for this same chord.
+            // path. Held contacts may complete a new physical attack, but at
+            // least one fresh pick must target this chord in its Great window.
             int held = heldPickMask;
             if (BitOperations.PopCount((uint)held) != chord.Length) return;
             int fresh = 0;
@@ -181,7 +280,7 @@ namespace osu.Game.Rulesets.Shred.UI
             }
             fresh &= held;
             int anchor = held & ~fresh;
-            if (fresh == 0 || BitOperations.PopCount((uint)anchor) != 1
+            if (fresh == 0 || anchor == 0
                 || eligibleFullChord(chord).Length != chord.Length) return;
 
             for (int row = 0; row < 2; row++)
@@ -198,19 +297,21 @@ namespace osu.Game.Rulesets.Shred.UI
             // Promote only a complete, playable gesture. An incomplete or
             // ineligible attempt continues through the normal input path,
             // including late fret correction within the Great window.
-            fullAnchor = anchor;
+            // Old contacts help complete this attack; they do not dictate
+            // which participating pick must remain held on its first return.
+            fullAnchor = 0;
             fullMembers = held;
             fullPressMask = fresh;
             fullPickTime = pickTime;
-            fullTarget = chord;
-            fullReturning = true;
-            completeFullStrumPress();
+            fullTarget = null;
+            fullReturning = false;
+            commitFullStrumChord(chord, pickTime);
         }
 
         private bool fullStrumRelease(int released, int held)
         {
             if (fullMembers == 0) return false;
-            if (drawableRuleset.IsPaused.Value || (fullAnchor & released) != 0 || (held & fullMembers) == 0)
+            if (!CanJudgeInput || (fullAnchor & released) != 0 || (held & fullMembers) == 0)
             {
                 resetFullStrum();
                 return true;
@@ -265,16 +366,18 @@ namespace osu.Game.Rulesets.Shred.UI
             fullPickTime = Time.Current;
             if (fullTarget == null)
             {
+                overstrum(GuitarHero || (bit & 0xf0) != 0 ? 1 : 0);
                 // Keep the physical strum phase even when an attack falls
                 // outside every judgement window. It cannot fund a later attack.
                 if (BitOperations.PopCount((uint)fullPressMask) >= Math.Max(1, BitOperations.PopCount((uint)fullMembers) - 1))
                 {
                     fullMembers = fullAnchor | fullPressMask;
                     fullReturning = false;
+                    fullAnchor = 0;
                 }
                 return true;
             }
-            if (fullTarget.Any(n => n.HitObject.Articulation != ShredPracticeArticulation.Pick))
+            if (!supportsFullStrum(fullTarget))
             {
                 resetFullStrum();
                 return false;
@@ -290,10 +393,24 @@ namespace osu.Game.Rulesets.Shred.UI
         private void completeFullStrumPress()
         {
             if (fullTarget == null || fullTarget.Any(n => n.HeadJudged)) return;
-            int needed = Math.Max(1, fullTarget.Length - 1);
+            int needed = Math.Max(1, fullStrumPickCount(fullTarget) - 1);
             if (BitOperations.PopCount((uint)fullPressMask) < needed || (heldPickMask & fullPressMask) != fullPressMask) return;
-            fullMembers = fullAnchor | fullPressMask;
-            fullReturning = false;
+            // A physical strum across both rows needs contact in both rows.
+            // The retained pick counts, including while waiting for late frets;
+            // only a shred return may play both rows from one remaining pick.
+            int participatingPicks = fullMembers;
+            if (fullReturning) participatingPicks = fullAnchor | fullPressMask;
+            participatingPicks &= heldPickMask;
+            if (fullTarget.Any(n => n.HitObject.Row == 0) && fullTarget.Any(n => n.HitObject.Row == 1)
+                && (pickCountForRow(participatingPicks, 0) == 0 || pickCountForRow(participatingPicks, 1) == 0)) return;
+            if (fullReturning)
+            {
+                fullMembers = fullAnchor | fullPressMask;
+                fullReturning = false;
+                // Keep the old anchor while assembling an attack, then let
+                // its next complete return choose any participating pick.
+                fullAnchor = 0;
+            }
             if (fullTarget.Any(n => n.HitObject.TimingWindows.ResultFor(n.HeadOffset) == HitResult.Miss))
             {
                 missChord(fullTarget, Time.Current);
@@ -303,9 +420,27 @@ namespace osu.Game.Rulesets.Shred.UI
             if (eligibleFullChord(fullTarget).Length != fullTarget.Length) return;
             var chord = fullTarget;
             fullTarget = null;
+            commitFullStrumChord(chord, fullPickTime);
+        }
+
+        private void commitFullStrumChord(DrawableShredHitObject[] chord, double pickTime)
+        {
             fencePhysicalChord(chord, fullMembers);
             completingFullStrum = true;
-            try { foreach (var note in chord) note.TryHit(fullPickTime, picked: true); }
+            try
+            {
+                foreach (var row in chord.GroupBy(n => n.HitObject.Row))
+                {
+                    bool openPicking = usesOpenPicking(row);
+                    foreach (var note in row)
+                    {
+                        // OPEN picks cannot replace a superimposed HP's fret
+                        // gesture, including on a complete shred press.
+                        if (openPicking && !note.HitObject.IsOpen) continue;
+                        note.TryHit(pickTime, picked: true);
+                    }
+                }
+            }
             finally { completingFullStrum = false; }
         }
 
@@ -319,13 +454,17 @@ namespace osu.Game.Rulesets.Shred.UI
             // early miss band must not spend an involuntary attack on it.
             if (next == null || !next.HitObject.TimingWindows.ResultFor(next.HeadOffset).IsHit()) return;
             var chord = chordAt(next);
-            if (chord.Any(n => n.HitObject.Articulation != ShredPracticeArticulation.Pick)) return;
+            if (!supportsFullStrum(chord)) return;
             var rows = new List<BufferedRowPick>();
             for (int row = 0; row < 2; row++)
             {
                 var members = chord.Where(n => n.HitObject.Row == row).ToArray();
                 if (members.Length == 0) continue;
-                var gesture = new BufferedRowPick { Row = row, Chord = members, Count = members.Length, AnchorMask = fullAnchor };
+                var gesture = new BufferedRowPick
+                {
+                    Row = row, Chord = members, Count = members.Length,
+                    AnchorMask = fullAnchor, FullStrumReturn = true,
+                };
                 captureFrets(gesture);
                 rows.Add(gesture);
             }

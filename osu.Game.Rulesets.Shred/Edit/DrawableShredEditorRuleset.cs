@@ -43,6 +43,7 @@ namespace osu.Game.Rulesets.Shred.Edit
         [Resolved(canBeNull: true)] private ISamplePlaybackDisabler playbackDisabler { get; set; }
         private double? previousSampleTime;
         private ShredNoteVisual visual;
+        public ShredNoteVisual NoteVisual => visual;
         private readonly Container clip = new Container { Masking = true };
         public bool EditorSelected { get; set; }
         private readonly Container nested = new Container { RelativeSizeAxes = Axes.Both };
@@ -78,38 +79,39 @@ namespace osu.Game.Rulesets.Shred.Edit
             previousSampleTime = sampleTime;
             // Keep time/audio updates alive for seeking, but do not lay out or draw
             // the whole song each frame. Long sustains remain visible until their tail.
-            bool headPassed = field.HasPassed(HitObject.StartTime);
-            bool ended = field.HasPassed(HitObject.EndTime);
-            Alpha = 1;
-            if (ended) Alpha = 0;
-            if (ended || HitObject.StartTime > field.LastVisibleTime)
-            {
-                clip.Alpha = 0;
-                return;
-            }
-            clip.Alpha = 1;
             int column = HitObject.IsWham ? 12 : HitObject.Column;
-            // Keep the head at its real time. The receptor mask clips it as it passes,
-            // leaving only the sustain body visible during subsequent scrolling.
-            Position = field.PositionAt(column, HitObject.StartTime);
-            // Whams have no separate head. Clamp their visible bar to the
-            // slanted judgement edge rather than cutting it with a vertical mask.
-            if (HitObject.IsWham) Position = field.PositionAt(column, Math.Max(HitObject.StartTime, field.CurrentTime));
-            Size = HitObject.IsWham ? field.WhamSize : field.NoteSize(HitObject.Fret);
+            Vector2 position = field.PositionAt(column, HitObject.StartTime);
+            Vector2 size = HitObject.IsWham ? field.WhamSize : field.NoteSize(HitObject.Fret);
             Vector2 minimum = Vector2.Zero;
             Vector2 maximum = field.DrawSize;
-            if (!HitObject.IsWham)
+            bool ended;
+            if (HitObject.IsWham)
             {
-                float receiverY = field.Receiver(HitObject.Row, HitObject.Fret).Y;
-                float haloMargin = 0;
-                if (HitObject.Articulation == ShredPracticeArticulation.HammerPull && !headPassed)
-                    haloMargin = field.Skin.HaloRadius + 2;
-                // Only an unpassed hammer-pull head may glow beyond the case.
-                // As soon as its head passes, Layout hides the entire halo and
-                // this mask returns to the normal sustain boundary.
-                if (field.Skin.Direction(HitObject.Row).Y > 0) maximum.Y = receiverY + Size.Y / 2 + haloMargin;
-                else minimum.Y = receiverY - Size.Y / 2 - haloMargin;
+                // Whams have no separate head and keep their slanted bar clipping.
+                ended = field.HasPassed(HitObject.EndTime);
+                position = field.PositionAt(column, Math.Max(HitObject.StartTime, field.CurrentTime));
             }
+            else
+            {
+                float direction = Math.Sign(field.Travel(HitObject.Row).Y);
+                float boundary = field.Receiver(HitObject.Row, HitObject.Fret).Y + direction * size.Y / 2;
+                if (direction > 0) maximum.Y = boundary;
+                else minimum.Y = boundary;
+                // Keep one fixed receiver boundary for heads, bodies and halos.
+                // Timestamp-based hiding used to remove the whole head in one
+                // frame halfway through its passage. Cull only once every part
+                // is behind the mask; scrolling back uses the same geometry.
+                float halo = HitObject.Articulation == ShredPracticeArticulation.HammerPull ? visual.HaloExtent : 0;
+                bool headHidden = direction * (position.Y - boundary) >= size.Y / 2 + halo;
+                float tailY = field.PositionAt(column, HitObject.EndTime).Y;
+                bool bodyHidden = !HitObject.IsLong || direction * (tailY - boundary) >= size.Y / 2;
+                ended = headHidden && bodyHidden;
+            }
+            Alpha = ended ? 0 : 1;
+            clip.Alpha = ended || HitObject.StartTime > field.LastVisibleTime ? 0 : 1;
+            if (clip.Alpha == 0) return;
+            Position = position;
+            Size = size;
             Vector2 clipMin = ToLocalSpace(field.ToScreenSpace(minimum));
             Vector2 clipMax = ToLocalSpace(field.ToScreenSpace(maximum));
             clip.Position = clipMin;
@@ -117,7 +119,9 @@ namespace osu.Game.Rulesets.Shred.Edit
             visual.Size = Size;
             visual.Position = DrawSize / 2 - clipMin;
             visual.Layout(field.PositionAt(column, HitObject.EndTime) - Position, field.Unit,
-                holding: headPassed, selected: EditorSelected, editor: true);
+                selected: EditorSelected, editor: true);
+            visual.SetOpenSustainClip(visual.ToLocalSpace(field.ToScreenSpace(minimum)),
+                visual.ToLocalSpace(field.ToScreenSpace(maximum)));
         }
     }
     public partial class DrawableShredEditorHead : DrawableHitObject<ShredHoldHead>

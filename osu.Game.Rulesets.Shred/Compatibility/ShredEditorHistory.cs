@@ -13,7 +13,14 @@ namespace osu.Game.Rulesets.Shred.Compatibility
     {
         private readonly EditorBeatmap beatmap;
         private readonly EditorChangeHandler history;
+        private readonly EditorClock clock;
+        private double observedPosition;
+        private long navigationVersion;
+        private double? recorderStart;
+        private double? recorderEnd;
+        private long recorderNavigation;
         private readonly List<Snapshot> snapshots = new List<Snapshot>();
+        public event Action<double> RecorderPositionRestored;
         private int current;
         private bool applyingSelection;
         private bool selectionStateOpen;
@@ -38,9 +45,15 @@ namespace osu.Game.Rulesets.Shred.Compatibility
             public string Hash;
             public object Token;
             public HashSet<int> Selection = new();
+            // The edit leading to this snapshot, not a property of its notes.
+            public double? RecorderStart;
+            public double? RecorderEnd;
+            public long RecorderNavigation;
         }
-        public ShredEditorHistory(EditorBeatmap beatmap, EditorChangeHandler history)
+        public ShredEditorHistory(EditorBeatmap beatmap, EditorChangeHandler history, EditorClock clock = null)
         {
+            this.clock = clock;
+            observedPosition = clock?.CurrentTimeAccurate ?? 0;
             this.beatmap = beatmap;
             this.history = history;
 #if !SHRED_OFFICIAL
@@ -66,8 +79,42 @@ namespace osu.Game.Rulesets.Shred.Compatibility
         private Snapshot snapshot(string hash) => new Snapshot
         {
             Hash = hash,
-            Token = stateToken()
+            Token = stateToken(),
+            RecorderStart = appendingSelection ? null : recorderStart,
+            RecorderEnd = appendingSelection ? null : recorderEnd,
+            RecorderNavigation = recorderNavigation
         };
+
+        public void BeginRecorderChange(double position)
+        {
+            ObserveNavigation();
+            recorderStart = position;
+            recorderEnd = position;
+            recorderNavigation = navigationVersion;
+        }
+        public void SetRecorderEnd(double position) => recorderEnd = position;
+        public void EndRecorderChange() => recorderStart = recorderEnd = null;
+
+        public void NotifyNavigation()
+        {
+            navigationVersion++;
+            observedPosition = clock?.CurrentTimeAccurate ?? observedPosition;
+        }
+        public void ObserveNavigation()
+        {
+            if (clock == null) return;
+            // CurrentTimeAccurate is the destination during a smooth seek, so
+            // its animation frames do not count as additional navigation.
+            if (clock.IsRunning || Math.Abs(clock.CurrentTimeAccurate - observedPosition) > 0.001)
+                NotifyNavigation();
+        }
+        public void SeekRecorderPosition(double position)
+        {
+            if (clock == null) return;
+            ObserveNavigation();
+            clock.SeekSmoothlyTo(position);
+            observedPosition = clock.CurrentTimeAccurate;
+        }
         private bool restoring => (bool?)restoringField?.GetValue(history) == true;
         internal bool CanProcessInsertions => restoringField != null && !restoring;
         private void rebuildIndices()
@@ -195,6 +242,7 @@ namespace osu.Game.Rulesets.Shred.Compatibility
         }
         private void stateChanged()
         {
+            ObserveNavigation();
             string hash = history.CurrentStateHash;
             object token = stateToken();
             int target = snapshots.FindIndex(s => ReferenceEquals(s.Token, token));
@@ -210,6 +258,11 @@ namespace osu.Game.Rulesets.Shred.Compatibility
                 trimmedSnapshot = null;
                 trimmedNativeSelection = null;
                 var restored = snapshots[target];
+                double? recorderPosition = null;
+                var previous = snapshots[current];
+                var edit = target < current ? previous : restored;
+                if (restored.Hash != previous.Hash && edit.RecorderNavigation == navigationVersion)
+                    recorderPosition = target < current ? edit.RecorderStart : edit.RecorderEnd;
                 rebuildIndices();
                 applyingSelection = true;
                 try
@@ -218,8 +271,8 @@ namespace osu.Game.Rulesets.Shred.Compatibility
                     beatmap.SelectedHitObjects.AddRange(restored.Selection.Where(i => i >= 0 && i < beatmap.HitObjects.Count).Select(i => beatmap.HitObjects[i]));
                 }
                 finally { applyingSelection = false; }
-                // History restores content and selection, never the editor's viewport.
                 current = target;
+                if (recorderPosition.HasValue) RecorderPositionRestored?.Invoke(recorderPosition.Value);
                 return;
             }
             if (current + 1 < snapshots.Count) snapshots.RemoveRange(current + 1, snapshots.Count - current - 1);

@@ -5,17 +5,18 @@ namespace osu.Game.Rulesets.Shred.Scoring
 {
 	public class ShredHitWindows : HitWindows
 	{
-		private double difficulty;
+		public const double GreatWindow = 100;
+        public const double MissWindow = 165;
 		public double SpeedMultiplier { get; set; } = 1;
 		public double DifficultyMultiplier { get; set; } = 1;
-		public override void SetDifficulty(double value) => difficulty = Math.Clamp(value, 0, 10);
+		public override void SetDifficulty(double value) { }
 		public override bool IsHitResultAllowed(HitResult result)
-			=> result == HitResult.Great || result == HitResult.Good || result == HitResult.Miss;
+			=> result == HitResult.Great || result == HitResult.Ok || result == HitResult.Miss;
 		public override double WindowFor(HitResult result)
 		{
             if (!IsHitResultAllowed(result)) throw new ArgumentOutOfRangeException(nameof(result));
-            double window = 120 - 9 * difficulty;
-            if (result == HitResult.Miss) window = 180 - 3 * difficulty;
+            double window = GreatWindow;
+            if (result == HitResult.Miss) window = MissWindow;
             return window * SpeedMultiplier / DifficultyMultiplier;
 		}
 		public HitResult ResultForEarlyRelease(double offset)

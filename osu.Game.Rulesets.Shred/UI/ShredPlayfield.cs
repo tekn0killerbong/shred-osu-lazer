@@ -12,7 +12,6 @@ using osu.Framework.Input.Events;
 using osu.Game.Rulesets.Shred.Input;
 using osu.Game.Rulesets.Shred.Objects;
 using osu.Game.Rulesets.Scoring;
-using osu.Game.Rulesets.Shred.Scoring;
 using osu.Game.Rulesets.Shred.Gameplay;
 using osu.Game.Rulesets.Shred.Objects.Drawables;
 using osu.Game.Rulesets.UI;
@@ -64,6 +63,7 @@ namespace osu.Game.Rulesets.Shred.UI
             public int Row;
             public int Count;
             public int AnchorMask;
+            public bool FullStrumReturn;
             public DrawableShredHitObject[] Chord;
             public ShredPickSequence.Gesture Gesture;
             public ShredPickSequence.Gesture Partner;
@@ -173,7 +173,8 @@ namespace osu.Game.Rulesets.Shred.UI
 				sectionLines[index] = new Box { Colour = new Color4(180, 175, 210, 120) };
 				receptors.Add(sectionLines[index]);
 			}
-			stage.Add(HitObjectContainer);
+            stage.Add(((ShredHitObjectContainer)HitObjectContainer).OpenSustainUnderlay);
+            stage.Add(HitObjectContainer);
             // Fret halos must remain visible where descending sustain bodies cross them.
             stage.Add(fretLights);
 			stage.Add(effects);
@@ -222,14 +223,8 @@ namespace osu.Game.Rulesets.Shred.UI
 					}
 				}
 			}
-            NewResult += (drawable, result) =>
-            {
-                ShredHitObject note = (drawable as DrawableShredHitObject)?.HitObject
-                    ?? (drawable as DrawableShredHoldHead)?.HitObject.Parent;
-                if (note == null) return;
-                double offset = (result as ShredJudgementResult)?.PickOffset ?? result.TimeOffset;
-                feedback.Text = $"{result.Type} / {offset:+0;-0;0} ms";
-            };
+            NewResult += onNewResult;
+            if (gameplayClock != null) gameplayClock.OnSeek += onSeek;
         }
 		public float WhamLineWidth => Math.Max(1, Unit);
 		public Vector2 WhamLineCentre => ShredWhamGeometry.JudgementCentre(Skin, Receiver(0, 5), Receiver(1, 5), Unit, WhamLineWidth);
@@ -244,13 +239,13 @@ namespace osu.Game.Rulesets.Shred.UI
             Drawable flash = new Box { Colour = ShredWhamGeometry.Colour, Origin = Anchor.Centre };
             flash.Position = WhamReceiver;
             flash.Size = WhamSize;
-            effects.Add(flash);
+            addEffect(flash);
             flash.ScaleTo(Skin.HitExpand, Skin.HitFadeMs).FadeOut(Skin.HitFadeMs).Expire();
         }
         public void ShowWhamError()
         {
             Drawable flash = new Box { Colour = Skin.ErrorColour, Origin = Anchor.Centre, Position = WhamReceiver, Size = WhamSize };
-            effects.Add(flash);
+            addEffect(flash);
             flash.FadeOut(Skin.ShakeMs).Expire();
         }
         public bool OnPressed(KeyBindingPressEvent<ShredAction> e)
@@ -265,8 +260,11 @@ namespace osu.Game.Rulesets.Shred.UI
                 feedback.Text = $"Scroll speed {ShredScrollSpeed.Speed} · {ApproachTime:0} ms";
                 return true;
             }
-            if (drawableRuleset.IsPaused.Value) { pickBuffer.Reset(); return false; }
             prepareInputTime();
+            // Replay navigation still changes the held state. Its reversed or
+            // paused live edges are not new gameplay actions and must never judge.
+            if (!CanJudgeInput)
+                return setHeldAction(e.Action, true);
             if (e.Action == ShredAction.Wham)
             {
                 if (whamHeld) return true;
@@ -310,7 +308,35 @@ namespace osu.Game.Rulesets.Shred.UI
                 tracePick(e.Action, "down");
                 traceHeldState(e.Action, "down");
                 int bit = 1 << (inputRow * 4 + action - 5);
-                if (isExcessChordPress(bit)) return true;
+                if (isExcessChordPress(bit))
+                {
+                    // Extra keys in an OPEN gesture belong to that same note,
+                    // not to a future target. Retain the whole pick gesture so
+                    // its releases still behave normally when shredding.
+                    if ((completedOpenRows & (1 << row)) != 0)
+                    {
+                        pickSequence.Press(inputRow, action - 5, completedChordTime, Time.Current, Clock?.Rate ?? 1);
+                        if (fullMembers != 0 && !fullReturning)
+                        {
+                            fullMembers |= bit;
+                            foreach (var note in AllHitObjects.OfType<DrawableShredHitObject>()
+                                .Where(n => ShredChordRules.SameChordTime(n.HitObject.StartTime, completedChordTime)))
+                                recordFullStrumState(note);
+                        }
+                    }
+                    else
+                        overstrum(row);
+                    return true;
+                }
+                if (isOpenSustainHandoff(row))
+                {
+                    // A replacement key carries the open sustain. It must not
+                    // miss an approaching note in its early-Miss band, or arm
+                    // an empty pick for a later target. Near-simultaneous keys
+                    // of the initial OPEN attack were grouped above instead.
+                    pickSequence.Press(inputRow, action - 5, null, Time.Current, Clock?.Rate ?? 1);
+                    return true;
+                }
                 pickSequence.Press(inputRow, action - 5, currentPickTarget(row), Time.Current, Clock?.Rate ?? 1);
                 if (!tryFullStrumPress(bit))
                 {
@@ -324,13 +350,16 @@ namespace osu.Game.Rulesets.Shred.UI
         {
             if (e.Action == ShredAction.ScrollFaster || e.Action == ShredAction.ScrollSlower) { scrollDirection = 0; return; }
             prepareInputTime();
-            if (drawableRuleset.IsPaused.Value) pickBuffer.Reset();
+            if (!CanJudgeInput)
+            {
+                setHeldAction(e.Action, false);
+                return;
+            }
             if (e.Action == ShredAction.Wham)
             {
                 whamHeld = false;
                 updateWhamDepression();
-                if (!drawableRuleset.IsPaused.Value)
-                    foreach (var note in AllHitObjects.OfType<DrawableShredHitObject>().Where(n => n.HitObject.IsWham && n.IsHolding).ToArray()) note.Release();
+                foreach (var note in AllHitObjects.OfType<DrawableShredHitObject>().Where(n => n.HitObject.IsWham && n.IsHolding).ToArray()) note.Release();
                 return;
             }
             if (!ShredBindingProfile.TryDecode(e.Action, out int row, out int action)) return;
@@ -343,29 +372,41 @@ namespace osu.Game.Rulesets.Shred.UI
             int previous = strings[row].FretMask;
             if (action < 5)
             {
+                if (!strings[row].IsFretHeld(action)) return;
                 strings[row].SetFret(action, false);
+                sequence.Release(action, strings[row].FretMask, row);
                 strumHistory.ForgetFret(row, 1 << action);
                 pickSequence.ForgetFret(row, 1 << action);
                 traceHeldState(e.Action, "up");
-                if (!drawableRuleset.IsPaused.Value)
-                {
-                    capturePendingFrets();
-                    foreach (var note in AllHitObjects.OfType<DrawableShredHitObject>().Where(n => !n.HitObject.IsWham && n.HitObject.Row == row && n.HitObject.Fret == action + 1 && n.IsHolding).ToArray()) note.Release();
-                    tryJudge(row, false, false, previous);
-                    // A fret release can judge only its own row. Pick releases
-                    // continue through their independent cross-row buffer below.
-                }
+                capturePendingFrets();
+                foreach (var note in AllHitObjects.OfType<DrawableShredHitObject>().Where(n => !n.HitObject.IsWham && n.HitObject.Row == row && n.HitObject.Fret == action + 1 && n.IsHolding).ToArray()) note.Release();
+                judgeFretRelease(row, previous);
             }
             else
             {
                 if (!strings[inputRow].IsPickHeld(action - 5)) return;
                 strings[inputRow].SetPick(action - 5, false);
+                cancelReleasedSharedOpenAttacks();
+                releaseUnheldOpenSustains();
                 tracePick(e.Action, "up");
                 traceHeldState(e.Action, "up");
+                int releasedBit = 1 << (inputRow * 4 + action - 5);
+                var previousGesture = pickSequence.Active;
+                bool releasedActive = previousGesture != null && (previousGesture.Mask & releasedBit) != 0;
                 int revealed = pickSequence.Release(inputRow, action - 5, out var released);
                 int heldPicks = strings[0].PickMask | (strings[1].PickMask << 4);
-                bool special = fullStrumRelease(1 << (inputRow * 4 + action - 5), heldPicks);
-                if (!special && revealed != 0 && !drawableRuleset.IsPaused.Value) queuePull(revealed, released);
+                bool special = fullStrumRelease(releasedBit, heldPicks);
+                if (!special && revealed != 0) queuePull(revealed, released);
+                else if (!special && releasedActive && previousGesture == pickSequence.Active
+                    && previousGesture.Mask == heldPicks
+                    && System.Numerics.BitOperations.PopCount((uint)previousGesture.Mask) == 1)
+                {
+                    // OPEN accepts several picks as one attack. Returning that
+                    // joined gesture to one held pick must also allow its next
+                    // OPEN attack, without splitting ordinary chord gestures
+                    // or stealing the return to an older held pick group.
+                    queuePull(previousGesture.Mask, null, openOnly: true);
+                }
                 pickBuffer.CancelWhere(rows => rows.Any(g => (g.AnchorMask & heldPicks) == 0));
                 if (pickCountForRow(heldPicks, row) == 0) strumHistory.ResetRow(row);
             }
@@ -400,32 +441,29 @@ namespace osu.Game.Rulesets.Shred.UI
 
         private void prepareInputTime()
         {
-            if (drawableRuleset.IsPaused.Value)
+            if (!CanJudgeInput)
             {
                 strumHistory.Reset();
                 resetChordInput();
-            }
-            if (Time.Current < lastInputTime)
-            {
-                resetChordInput();
-                sequence.Reset();
-                pickSequence.Reset();
                 pickBuffer.Reset();
-                strumHistory.Reset();
-                Array.Clear(armed, 0, armed.Length);
-                Array.Clear(armedPickCount, 0, armedPickCount.Length);
+            }
+            if (timelineResetPending || IsRewinding || Time.Current < lastInputTime)
+            {
+                rewindOverstrums();
+                resetTimelineState();
+                timelineResetPending = false;
             }
             lastInputTime = Time.Current;
-            if (!drawableRuleset.IsPaused.Value) pickBuffer.Flush(Time.Current, commitBufferedPull);
+            if (restoreReplayStrumPending && CanJudgeInput)
+            {
+                restoreReplayStrumPending = false;
+                restoreCompletedReplayStrum();
+            }
+            if (CanJudgeInput) pickBuffer.Flush(Time.Current, commitBufferedPull);
         }
 
         /// <summary>Uses map time for deterministic replay, scaling the cap to real time.</summary>
-        public void ProcessPendingPicks()
-        {
-            prepareInputTime();
-            if (drawableRuleset.IsPaused.Value) { pickBuffer.Reset(); return; }
-            pickBuffer.Flush(Time.Current, commitBufferedPull);
-        }
+        public void ProcessPendingPicks() => prepareInputTime();
 
         // Only frets already validated in Great are protected across the buffer.
         // Waiting for a missing fret never extends the late Great boundary.
@@ -438,6 +476,37 @@ namespace osu.Game.Rulesets.Shred.UI
         {
             if (!GuitarHero) mask &= 15 << (row * 4);
             return System.Numerics.BitOperations.PopCount((uint)mask);
+        }
+
+        private bool hasSustainPick(int row) => pickCountForRow(heldPickMask, row) > 0;
+
+        private bool hasOpenSustain(int row)
+            => AllHitObjects.OfType<DrawableShredHitObject>().Any(n => n.HitObject.IsOpenLong
+                && (n.HitObject.Row == row || n.HasSharedOpenSustain)
+                && n.IsHolding && Time.Current < n.HitObject.EndTime);
+
+        private bool isOpenSustainHandoff(int row)
+        {
+            if (!hasOpenSustain(row)) return false;
+            var next = targetNote(AllHitObjects.OfType<DrawableShredHitObject>().Where(n => n.HitObject.Row == row));
+            return next == null || !next.HitObject.TimingWindows.ResultFor(next.HeadOffset).IsHit();
+        }
+
+        private bool checkHeldSustains()
+        {
+            bool whamGrinding = false;
+            if (!CanJudgeInput) return false;
+            foreach (DrawableShredHitObject note in AllHitObjects.OfType<DrawableShredHitObject>().Where(n => n.IsHolding).ToArray())
+            {
+                bool held;
+                if (note.HitObject.IsWham) held = whamHeld;
+                else if (note.HitObject.IsOpenLong) held = hasOpenSustainContact(note);
+                else held = strings[note.HitObject.Row].IsFretHeld(note.HitObject.Fret - 1);
+                if (!held) note.Release();
+                else if (note.HitObject.IsWham && Time.Current >= note.HitObject.StartTime && Time.Current < note.HitObject.EndTime)
+                    whamGrinding = true;
+            }
+            return whamGrinding;
         }
 
         private int strumPartnerFrets(int row, DrawableShredHitObject[] chord,
@@ -501,8 +570,10 @@ namespace osu.Game.Rulesets.Shred.UI
 
         private void captureFrets(BufferedRowPick gesture)
         {
+            bool openPicking = usesOpenPicking(gesture.Chord);
             foreach (var note in eligibleChordMembers(gesture.Row, gesture.Chord, gesture.Gesture, gesture.Partner, returning: true))
             {
+                if (openPicking && !note.HitObject.IsOpen) continue;
                 if (gesture.Ready.Count >= gesture.Count) break;
                 if (!gesture.Ready.Contains(note)) gesture.Ready.Add(note);
             }
@@ -513,7 +584,7 @@ namespace osu.Game.Rulesets.Shred.UI
             foreach (var gesture in pickBuffer.PendingValues.SelectMany(rows => rows)) captureFrets(gesture);
         }
 
-        private void queuePull(int revealed, ShredPickSequence.Gesture released)
+        private void queuePull(int revealed, ShredPickSequence.Gesture released, bool openOnly = false)
         {
             var notes = AllHitObjects.OfType<DrawableShredHitObject>().Where(n => !n.HitObject.IsWham).ToArray();
             foreach (var note in notes) note.CheckExpiry();
@@ -527,6 +598,7 @@ namespace osu.Game.Rulesets.Shred.UI
                 var first = targetNote(notes.Where(n => n.HitObject.Row == row));
                 if (first == null || !first.HitObject.TimingWindows.ResultFor(first.HeadOffset).IsHit()) continue;
                 var chord = notes.Where(n => n.HitObject.Row == row && ShredChordRules.SameChordTime(n.HitObject.StartTime, first.HitObject.StartTime)).ToArray();
+                if (openOnly && !usesOpenPicking(chord)) continue;
                 count = strumCapacity(row, chord, count, pickSequence.Active, released, returning: true);
                 var gesture = new BufferedRowPick
                 {
@@ -548,6 +620,7 @@ namespace osu.Game.Rulesets.Shred.UI
 
         private void commitBufferedPull(BufferedRowPick[] gestures, double releaseTime)
         {
+            prepareSharedOpenSustains(gestures);
             foreach (var gesture in gestures)
             {
                 int row = gesture.Row;
@@ -584,9 +657,22 @@ namespace osu.Game.Rulesets.Shred.UI
             if (!armedReturn[row])
                 capacity = strumCapacity(row, chord, capacity, armedGesture[row], armedPartner[row], returning: false);
             int available = capacity - chord.Count(n => n.HeadHit && !freeHammerPull(n));
-            foreach (var note in eligibleChordMembers(row, chord, armedGesture[row], armedPartner[row], armedReturn[row])
-                .Where(n => !freeHammerPull(n)).Take(Math.Max(0, available)))
+            var eligible = eligibleChordMembers(row, chord, armedGesture[row], armedPartner[row], armedReturn[row]);
+            bool openPicking = usesOpenPicking(chord);
+            int regularRequired = chord.Count(n => !n.HeadHit && n.HitObject.Articulation == ShredPracticeArticulation.Pick);
+            // Reserve the picks required by regular members even when their
+            // frets arrive later. A mixed chord must not spend those on free HPs.
+            foreach (var note in eligible.Where(n => n.HitObject.Articulation == ShredPracticeArticulation.Pick).Take(Math.Max(0, available)))
                 note.TryHit(armedPickTime[row], picked: true);
+            foreach (var note in eligible.Where(n => n.HitObject.Articulation != ShredPracticeArticulation.Pick && !freeHammerPull(n)
+                    && (!openPicking || n.HitObject.IsOpen))
+                .Take(Math.Max(0, available - regularRequired)))
+                note.TryHit(armedPickTime[row], picked: true);
+            // A free OPEN HP gesture may still be waiting for its sustain
+            // contact. Re-evaluate it once a row pick arrives, preserving that
+            // gesture's Great judgement rather than re-picking it for OK.
+            foreach (var note in eligible.Where(n => n.HitObject.IsOpenLong && freeHammerPull(n)))
+                note.TryHit(Time.Current, picked: false);
             if (chord.All(n => n.HeadHit))
             {
                 armed[row] = null;
@@ -594,30 +680,92 @@ namespace osu.Game.Rulesets.Shred.UI
             }
         }
 
-        private void judgeFretHammerPulls(int row, DrawableShredHitObject[] chord, int previous, bool pressed, int sustaining)
+        private void judgeFretRelease(int releasedRow, int previous)
+        {
+            var notes = AllHitObjects.OfType<DrawableShredHitObject>().Where(n => !n.HitObject.IsWham).ToArray();
+            foreach (var note in notes) note.CheckExpiry();
+            var target = targetNote(notes);
+            if (target == null) return;
+            // Capture one temporal chord before either row commits a hit. A
+            // release must not advance to a second chord on the opposite row.
+            var chord = chordAt(target);
+            int sourceExempt = notes.Where(n => n.HitObject.Row == releasedRow && (n.IsHolding || chord.Contains(n)))
+                .Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.HitObject.Fret));
+            foreach (int row in new[] { releasedRow, 1 - releasedRow })
+            {
+                var members = chord.Where(n => n.HitObject.Row == row && !n.HeadJudged).ToArray();
+                if (members.Length == 0) continue;
+                // Previously paid picks keep their normal judgement and cannot
+                // turn into free HPs merely because a fret is released later.
+                if (armed[row]?.Intersect(members).Any() == true && members[0].HitObject.TimingWindows
+                    .ResultFor(armedPickTime[row] - members[0].HitObject.StartTime).IsHit())
+                    judgeArmedChord(row);
+                if (row != releasedRow)
+                {
+                    int wanted = members.Where(n => n.HitObject.Articulation != ShredPracticeArticulation.Pick)
+                        .Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.HitObject.Fret));
+                    if (!sequence.IsCrossRowPullOff(previous, strings[releasedRow].FretMask, wanted, sourceExempt, releasedRow)) continue;
+                }
+                int sustaining = notes.Where(n => n.HitObject.Row == row && n.IsHolding)
+                    .Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.HitObject.Fret));
+                judgeFretHammerPulls(row, members, previous, false, sustaining, crossRowRelease: row != releasedRow);
+            }
+        }
+
+        private void judgeFretHammerPulls(int row, DrawableShredHitObject[] chord, int previous, bool pressed, int sustaining,
+            bool crossRowRelease = false)
         {
             var hammerPulls = chord.Where(n => n.HitObject.Articulation != ShredPracticeArticulation.Pick).ToArray();
             if (hammerPulls.Length == 0) return;
             int wanted = hammerPulls.Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.HitObject.Fret));
             // Regular members of this same chord do not obstruct its HP frets,
-            // but still require their own picks. Only a gesture on this row can hit HPs.
+            // but still require their own picks. Fret eligibility remains per row.
             sustaining |= chord.Where(n => n.HitObject.Articulation == ShredPracticeArticulation.Pick)
                 .Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.HitObject.Fret));
-            if (!sequence.IsHammerPull(previous, strings[row].FretMask, wanted, pressed, sustaining, row)) return;
+            if (crossRowRelease)
+            {
+                // The real release occurred on the other row; this row only
+                // supplies the eligible frets (or an empty row for an OPEN HP).
+                if (!sequence.IsExact(strings[row].FretMask, wanted, sustaining, row)) return;
+            }
+            else if (!sequence.IsHammerPull(previous, strings[row].FretMask, wanted, pressed, sustaining, row)) return;
             if (hammerPulls.Any(n => !n.HeadJudged && n.HitObject.TimingWindows.ResultFor(n.HeadOffset) == HitResult.Miss))
             {
+                // A release while preparing the next chord is not an attack.
+                // Ignore early pull-offs and leave the chord available to recover.
+                if (!pressed && hammerPulls.Any(n => !n.HeadJudged && n.HeadOffset < 0)) return;
                 missChord(chordAt(hammerPulls[0]), Time.Current);
                 return;
             }
-            foreach (var note in hammerPulls.Where(n => !n.HeadJudged))
+            if (pressed) registerHeldHammerOnMembers(row, chordAt(hammerPulls[0]));
+            foreach (var note in hammerPulls.Where(n => !n.HeadJudged && !chordInputs.ContainsKey(n)))
             {
                 note.TryHit();
             }
         }
 
+        private void registerHeldHammerOnMembers(int pressedRow, DrawableShredHitObject[] chord)
+        {
+            // One real hammer-on completes a chord, including frets already
+            // held on its other row. It must never supply picks for regular
+            // members or create an OPEN attack without a release.
+            int row = 1 - pressedRow;
+            var members = chord.Where(n => n.HitObject.Row == row).ToArray();
+            var hammerPulls = members.Where(n => n.HitObject.Articulation != ShredPracticeArticulation.Pick).ToArray();
+            if (hammerPulls.Length == 0 || hammerPulls.Any(n => n.HitObject.Fret == 0)) return;
+            int wanted = hammerPulls.Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.HitObject.Fret));
+            int sustaining = AllHitObjects.OfType<DrawableShredHitObject>()
+                .Where(n => n.HitObject.Row == row && n.IsHolding)
+                .Concat(members.Where(n => n.HitObject.Articulation == ShredPracticeArticulation.Pick))
+                .Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.HitObject.Fret));
+            if (!sequence.IsExact(strings[row].FretMask, wanted, sustaining, row)) return;
+            foreach (var note in hammerPulls.Where(n => !n.HeadJudged && !chordInputs.ContainsKey(n)))
+                note.TryHit();
+        }
+
         private void tryJudge(int row, bool pick, bool pressed, int previous, int physicalPick = 0)
         {
-            if (drawableRuleset.IsPaused.Value) return;
+            if (!CanJudgeInput) return;
             // Resolve overdue notes before choosing the next playable chord.
             var allNotes = AllHitObjects.OfType<DrawableShredHitObject>().Where(n => !n.HitObject.IsWham).ToArray();
             foreach (var overdue in allNotes) overdue.CheckExpiry();
@@ -634,7 +782,7 @@ namespace osu.Game.Rulesets.Shred.UI
             {
                 var first = targetNote(rowNotes);
                 if (first == null) { if (pick) emptyPick(row); return; }
-                if (!ShredInputJudgement.IsWrongPickInWindow(first.HitObject.TimingWindows, first.HeadOffset)) return;
+                if (!ShredInputJudgement.IsWrongPickInWindow(first.HitObject.TimingWindows, first.HeadOffset)) { if (pick) emptyPick(row); return; }
                 chord = rowNotes.Where(n => !n.HeadJudged && ShredChordRules.SameChordTime(n.HitObject.StartTime, first.HitObject.StartTime)).ToArray();
             }
             var pending = chord.Where(n => !n.HeadJudged).ToArray();
@@ -642,6 +790,9 @@ namespace osu.Game.Rulesets.Shred.UI
                 && pending[0].HitObject.TimingWindows.ResultFor(pending[0].HeadOffset) == HitResult.Miss)
             {
                 var target = pending[0];
+                // A mistimed OPEN still misses, but its additional physical
+                // keys must not produce extra overstrums for that same stroke.
+                if (target.HitObject.Fret == 0) fencePhysicalChord(chordAt(target), physicalPick);
                 missChord(chordAt(target), Time.Current);
                 ShowWrongFret(row, target.HitObject.Fret);
                 armed[row] = null;
@@ -652,10 +803,23 @@ namespace osu.Game.Rulesets.Shred.UI
             bool currentHitWindow = pending[0].HitObject.TimingWindows.ResultFor(pending[0].HeadOffset).IsHit();
             bool validArmedPick = armed[row] != null && pending[0].HitObject.TimingWindows
                 .ResultFor(armedPickTime[row] - pending[0].HitObject.StartTime).IsHit();
-            if (!pick) judgeFretHammerPulls(row, chord, previous, pressed, sustaining);
+            if (!pick)
+            {
+                // A pending physical pick already pays its assigned HP member.
+                // Do not upgrade it to a free HP when its fret arrives later.
+                if (validArmedPick) judgeArmedChord(row);
+                judgeFretHammerPulls(row, chord, previous, pressed, sustaining);
+            }
             if (!currentHitWindow && !validArmedPick) return;
             if (pick)
             {
+                if (armed[row] != null && !armedReturn[row] && armedPickCount[row] >= chord.Length
+                    && (armedPhysicalPicks[row] & physicalPick) == 0
+                    && chord.Any(n => n.HitObject.Fret > 0) && !usesOpenPicking(chord))
+                {
+                    overstrum(row);
+                    return;
+                }
                 if (armed[row] == null || armedReturn[row]) armedPhysicalPicks[row] = 0;
                 if (armed[row] == null) armedPickCount[row] = 0;
                 armed[row] = chord;
@@ -671,7 +835,7 @@ namespace osu.Game.Rulesets.Shred.UI
 
         private void emptyPick(int row)
         {
-            // Empty strums have no scoring penalty.
+            overstrum(row);
             armed[row] = null;
             armedPickCount[row] = 0;
         }
@@ -686,7 +850,7 @@ namespace osu.Game.Rulesets.Shred.UI
 			Drawable flash = new ShredGlyph(colour, shear: Skin.Shear(row), solid: true) { Origin = Anchor.Centre };
 			flash.Position = Receiver(row, fret);
 			flash.Size = NoteSize(fret);
-			effects.Add(flash);
+			addEffect(flash);
 			flash.ScaleTo(Skin.HitExpand, Skin.HitFadeMs, Easing.OutQuint);
 			flash.FadeOut(Skin.HitFadeMs).Expire();
 		}
@@ -706,7 +870,7 @@ namespace osu.Game.Rulesets.Shred.UI
 			Drawable flash = effectDrawable("shred-error", Skin.ErrorColour, row);
 			flash.Position = Receiver(row, fret);
 			flash.Size = NoteSize(fret);
-			effects.Add(flash);
+			addEffect(flash);
 			flash.FadeOut(Skin.ShakeMs).Expire();
 		}
 		private Drawable effectDrawable(string name, Color4 colour, int row)
@@ -718,6 +882,7 @@ namespace osu.Game.Rulesets.Shred.UI
 		}
 		protected override void Dispose(bool isDisposing)
 		{
+			if (gameplayClock != null) gameplayClock.OnSeek -= onSeek;
 			base.Dispose(isDisposing);
 			Assets?.Dispose();
 		}
@@ -751,7 +916,7 @@ namespace osu.Game.Rulesets.Shred.UI
         private void updateWhamDepression()
 		{
 			bool active = whamHeld;
-			if (active == whamDepressed) return;
+			if (active == whamDepressed && !syncReceptors) return;
 			whamDepressed = active;
 			Vector2 offset = Vector2.Zero;
 			if (active)
@@ -759,26 +924,19 @@ namespace osu.Game.Rulesets.Shred.UI
 				double radians = Skin.WhamPressAngle * Math.PI / 180;
 				offset = new Vector2((float)Math.Cos(radians), -(float)Math.Sin(radians)) * Skin.WhamPressDistance * 0.25f * Unit;
 			}
-			stage.MoveTo(offset, 100);
+			if (syncReceptors)
+			{
+				stage.ClearTransforms();
+				stage.Position = offset;
+			}
+			else stage.MoveTo(offset, 100);
 		}
 
 		protected override void Update()
 		{
 			base.Update();
             ProcessPendingPicks();
-			bool whamGrinding = false;
-            if (!drawableRuleset.IsPaused.Value)
-            {
-                foreach (DrawableShredHitObject note in AllHitObjects.OfType<DrawableShredHitObject>().Where(n => n.IsHolding).ToArray())
-                {
-                    bool held = whamHeld;
-                    if (!note.HitObject.IsWham && note.HitObject.Fret > 0)
-                        held = strings[note.HitObject.Row].IsFretHeld(note.HitObject.Fret - 1);
-                    if (!held) note.Release();
-					else if (note.HitObject.IsWham && Time.Current >= note.HitObject.StartTime && Time.Current < note.HitObject.EndTime)
-						whamGrinding = true;
-                }
-            }
+            bool whamGrinding = checkHeldSustains();
             if (scrollDirection != 0 && Time.Current >= nextScrollRepeat)
             {
                 ShredScrollSpeed.Adjust(scrollDirection);
@@ -793,7 +951,7 @@ namespace osu.Game.Rulesets.Shred.UI
 			whamLine.Size = new Vector2(WhamLineWidth, ShredWhamGeometry.LineHeight(Skin) * Unit);
 			whamLine.Shear = new Vector2(Skin.Shear(0), 0);
 			whamGrind.Layout(whamLine.Position, whamLine.Size, Unit, Skin.Shear(0));
-			whamGrind.Animate(Time.Current, whamHeld, whamGrinding, !GuitarHero && !drawableRuleset.IsPaused.Value);
+			whamGrind.Animate(Time.Current, whamHeld, whamGrinding, !GuitarHero && CanJudgeInput);
 			for (int row = 0; row < 2; row++)
 			{
 				for (int action = 0; action < 9; action++)
@@ -840,7 +998,13 @@ namespace osu.Game.Rulesets.Shred.UI
 						light.Rotation = (float)(Math.Atan2(direction.Y, direction.X) * 180 / Math.PI) - 90;
 						if (held && !lightHeld[row, action]) animation.Restart();
 					}
-					if (visible && held != lightHeld[row, action])
+					if (syncReceptors)
+					{
+						light.ClearTransforms();
+						light.Alpha = visible && held ? PressedLightOpacity : 0;
+						lightHeld[row, action] = held;
+					}
+					else if (visible && held != lightHeld[row, action])
 					{
 						lightHeld[row, action] = held;
 						if (held) light.FadeTo(PressedLightOpacity, 35);
@@ -863,6 +1027,7 @@ namespace osu.Game.Rulesets.Shred.UI
 					lane.Rotation = (float)(Math.Atan2(travel.Y, travel.X) * 180 / Math.PI);
 				}
 			}
+			syncReceptors = false;
 		}
 	}
 }

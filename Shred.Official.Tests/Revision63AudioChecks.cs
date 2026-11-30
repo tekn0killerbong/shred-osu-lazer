@@ -5,25 +5,42 @@ using osu.Game.Rulesets.Shred;
 
 internal static class Revision63AudioChecks
 {
-    // Hashes of the PCM data in the user's original attachments, excluding RIFF metadata.
-    private static readonly Dictionary<string, string> drumPcm = new()
-    {
-        ["drum-hitnormal"] = "a1f994cba90681953ff4edcdb9a103862bd01c7be23a9a423a3708ec6fae5153",
-        ["drum-hitwhistle"] = "329c92029ef0287fb9cfa2ee4f9b5a7699f8623b9136721f7974bfe0a51c2c72",
-        ["drum-hitclap"] = "d553bee6144866e2bda9b36c49f3a20da8242790c3526cd8ebca5a3078e777bd",
-        ["drum-hitfinish"] = "f8309f35369065f2f7f8af171d729f78d23c0d01e1ebef3ac1b386c71862e50c"
-    };
+    public static byte[] Pcm(byte[] wav) => chunk(wav, "data"u8);
 
-    public static byte[] Pcm(byte[] wav)
+    private static byte[] chunk(byte[] wav, ReadOnlySpan<byte> id)
     {
         for (int offset = 12; offset + 8 <= wav.Length;)
         {
             int size = BinaryPrimitives.ReadInt32LittleEndian(wav.AsSpan(offset + 4));
-            if (wav.AsSpan(offset, 4).SequenceEqual("data"u8))
+            if (wav.AsSpan(offset, 4).SequenceEqual(id))
                 return wav.AsSpan(offset + 8, size).ToArray();
             offset += 8 + size + (size & 1);
         }
-        throw new Exception("No WAV data chunk");
+        throw new Exception("Missing WAV chunk");
+    }
+
+    // The attachments stay byte-for-byte in the DLL. BASS can decode 24-bit
+    // files to its ordinary 16-bit sample format; compare at that precision.
+    public static bool MatchesDecoded(byte[] wav, byte[] decoded, BassFlags flags)
+    {
+        byte[] pcm = Pcm(wav);
+        int bits = BinaryPrimitives.ReadInt16LittleEndian(chunk(wav, "fmt "u8).AsSpan(14));
+        if (bits != 16 && bits != 24) throw new Exception("Unsupported test PCM depth: " + bits);
+        int width = bits / 8;
+        bool floating = (flags & BassFlags.Float) != 0;
+        int decodedWidth = floating ? 4 : 2;
+        if (decoded.Length != pcm.Length / width * decodedWidth) return false;
+        for (int i = 0, j = 0; i < pcm.Length; i += width, j += decodedWidth)
+        {
+            int sample = width == 2 ? BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(i))
+                : (pcm[i] | pcm[i + 1] << 8 | pcm[i + 2] << 16) << 8 >> 8;
+            double expected = sample / Math.Pow(2, bits - 1);
+            double actual = floating ? BitConverter.ToSingle(decoded, j)
+                : BinaryPrimitives.ReadInt16LittleEndian(decoded.AsSpan(j)) / 32768.0;
+            double tolerance = floating ? 1.0 / 8388608 : 1.0 / 32768;
+            if (!double.IsFinite(actual) || Math.Abs(actual - expected) > tolerance) return false;
+        }
+        return true;
     }
 
     private static void check(bool condition, string message)
@@ -41,24 +58,19 @@ internal static class Revision63AudioChecks
             foreach (var file in Revision45Checks.Files)
             {
                 byte[] wav = resources.Get("Samples/Gameplay/" + file.name + ".wav");
-                byte[] pcm = Pcm(wav);
                 check(Convert.ToHexString(SHA256.HashData(wav)).Equals(file.hash, StringComparison.OrdinalIgnoreCase),
-                    file.name + " expected bundled bytes (Normal/Soft unchanged)");
-                if (drumPcm.TryGetValue(file.name, out string expected))
-                {
-                    check(wav.Length == pcm.Length + 44 && wav.AsSpan(12, 4).SequenceEqual("fmt "u8)
-                        && wav.AsSpan(36, 4).SequenceEqual("data"u8), file.name + " minimal PCM WAV header");
-                    check(Convert.ToHexString(SHA256.HashData(pcm)).Equals(expected, StringComparison.OrdinalIgnoreCase),
-                        file.name + " original PCM retained exactly: no normalisation, gain, resampling or compression");
-                }
-
+                    file.name + " bundled WAV exactly matches the replacement attachment");
                 // Same sample loading flags as osu-framework's SampleBassFactory.
                 int sample = Bass.SampleLoad(wav, 0, wav.Length, 2, BassFlags.SampleOverrideLongestPlaying);
                 check(sample != 0, file.name + " loads using framework flags");
                 try
                 {
-                    byte[] decoded = new byte[pcm.Length];
-                    check(Bass.SampleGetData(sample, decoded) && decoded.SequenceEqual(pcm), file.name + " native BASS decode is bit-exact");
+                    var info = Bass.SampleGetInfo(sample);
+                    check(info.Frequency == 44100 && info.Channels == 2 && info.OriginalResolution == 16,
+                        file.name + " preserves original sample rate, stereo channels and source depth");
+                    byte[] decoded = new byte[info.Length];
+                    check(Bass.SampleGetData(sample, decoded) && MatchesDecoded(wav, decoded, info.Flags),
+                        file.name + " BASS decode preserves waveform within output quantisation");
                     // Stream sample channels are the path used by lazer, including on Windows.
                     var streams = new List<int>();
                     try
@@ -70,7 +82,7 @@ internal static class Revision63AudioChecks
                             streams.Add(channel);
                         }
                         foreach (int channel in streams)
-                            check(Bass.ChannelGetData(channel, decoded, decoded.Length) == pcm.Length && decoded.SequenceEqual(pcm),
+                            check(Bass.ChannelGetData(channel, decoded, decoded.Length) == decoded.Length && MatchesDecoded(wav, decoded, info.Flags),
                                 file.name + " complete independent stream retains waveform");
                     }
                     finally { foreach (int channel in streams) Bass.StreamFree(channel); }

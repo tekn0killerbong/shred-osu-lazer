@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><OsuPackageVersion Condition="'$(OsuPackageVersion)' == ''">2026.916.0</OsuPackageVersion></PropertyGroup>
+<ItemGroup>
+<PackageReference Include="ppy.osu.Game" Version="$(OsuPackageVersion)" />
+<PackageReference Include="ppy.osu.Game.Rulesets.Osu" Version="$(OsuPackageVersion)" />
+<PackageReference Include="ppy.osu.Game.Rulesets.Taiko" Version="$(OsuPackageVersion)" />
+<PackageReference Include="ppy.osu.Game.Rulesets.Catch" Version="$(OsuPackageVersion)" />
+<PackageReference Include="ppy.osu.Game.Rulesets.Mania" Version="$(OsuPackageVersion)" />
+</ItemGroup></Project>

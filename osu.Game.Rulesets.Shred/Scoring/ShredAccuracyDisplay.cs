@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using osu.Game.Graphics;
 using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Scoring;
@@ -6,7 +8,21 @@ namespace osu.Game.Rulesets.Shred.Scoring
 {
     public static class ShredAccuracyDisplay
     {
-        public const string Description = "Affects timing requirements for notes.";
+        public static IEnumerable<(string Text, HitResult? Result)> EditorParts
+        {
+            get
+            {
+                yield return ("Accuracy   ", null);
+                yield return ("GREAT", HitResult.Great);
+                yield return ($" : ±{ShredHitWindows.GreatWindow:0}ms   ", null);
+                yield return ("OK", HitResult.Ok);
+                yield return (" : picked hammer-pulls   ", null);
+                yield return ("MISS", HitResult.Miss);
+                yield return ($" : −{ShredHitWindows.MissWindow:0}ms/+{ShredHitWindows.GreatWindow:0}ms", null);
+            }
+        }
+        public static string EditorSummary => string.Concat(EditorParts.Select(part => part.Text));
+        public const string Description = "Fixed timing requirements for Shred notes.";
         public static RulesetBeatmapAttribute Create(double original, double adjusted, double rate = 1)
         {
             var windows = new ShredHitWindows();
@@ -18,7 +34,7 @@ namespace osu.Game.Rulesets.Shred.Scoring
                 AdditionalMetrics = new[]
                 {
                     new RulesetBeatmapAttribute.AdditionalMetric("GREAT hit window", $"±{windows.WindowFor(HitResult.Great) / rate:0.##} ms", colours.ForHitResult(HitResult.Great)),
-                    new RulesetBeatmapAttribute.AdditionalMetric("MISS hit window", $"±{windows.WindowFor(HitResult.Miss) / rate:0.##} ms", colours.ForHitResult(HitResult.Miss))
+                    new RulesetBeatmapAttribute.AdditionalMetric("MISS hit window", $"−{windows.WindowFor(HitResult.Miss) / rate:0.##}ms/+{windows.WindowFor(HitResult.Great) / rate:0.##}ms", colours.ForHitResult(HitResult.Miss))
                 }
             };
         }

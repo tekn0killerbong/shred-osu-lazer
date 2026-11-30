@@ -1,10 +1,11 @@
 using System;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.Linq;
 
 namespace osu.Game.Rulesets.Shred.Edit
 {
-    /// <summary>Empty steps extend sustains; only short-note gestures advance on final release.</summary>
+    /// <summary>Forward steps extend held notes, automatically until manual navigation takes over.</summary>
     public sealed class ShredStepRecorderState
     {
         public sealed class Note
@@ -17,11 +18,17 @@ namespace osu.Game.Rulesets.Shred.Edit
             internal Note(int column, double start) { Column = column; Start = End = start; }
         }
 
+        public const double AutoStepInterval = 666;
+        private readonly Func<double> realTime;
+        private double nextAutomaticStep = double.PositiveInfinity;
+        private bool manualGesture;
+
         private readonly Dictionary<int, Note> held = new();
         private readonly HashSet<int> pickModifiers = new();
         private readonly List<Note> currentChord = new();
 		private bool gestureHasSustain;
         private readonly Func<double, double> nextStep;
+        private readonly Func<double, double> snapPosition;
         private readonly Action<Note> add;
         private readonly Action<Note> update;
         private readonly Action<double> seek;
@@ -30,18 +37,26 @@ namespace osu.Game.Rulesets.Shred.Edit
         public bool IsHeld(int column) => held.ContainsKey(column);
 
         public ShredStepRecorderState(double position, Func<double, double> nextStep,
-            Action<Note> add, Action<Note> update, Action<double> seek)
+            Action<Note> add, Action<Note> update, Action<double> seek, Func<double> realTime = null,
+            Func<double, double> snapPosition = null)
         {
             Position = position;
             this.nextStep = nextStep;
+            this.snapPosition = snapPosition;
             this.add = add;
             this.update = update;
             this.seek = seek;
+            this.realTime = realTime ?? (() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency);
         }
 
         public void Press(int column, bool picked = false)
         {
             if (held.ContainsKey(column)) return;
+            // Snap authored time only. The viewport can remain between steps;
+            // its next seek must animate from that original visual position.
+            double snapped = snapPosition?.Invoke(Position) ?? Position;
+            if (double.IsFinite(snapped)) Position = Math.Max(0, snapped);
+            if (!manualGesture) nextAutomaticStep = realTime() + AutoStepInterval;
             Note note = new Note(column, Position) { Picked = picked || column == 12 || column % 6 == 0 };
             held.Add(column, note);
             currentChord.RemoveAll(n => n.Column == column && Math.Abs(n.Start - Position) < 0.000001);
@@ -76,7 +91,30 @@ namespace osu.Game.Rulesets.Shred.Edit
 			if (pickModifiers.Remove(action)) finishRelease();
         }
 
-        public void EmptyStep()
+        // Retain the numeric binding/API identity used by existing settings and clients.
+        public void EmptyStep() => ForwardStep();
+
+        public void ForwardStep()
+        {
+            UseManualSteps();
+            extendHeldStep();
+        }
+
+        public void UseManualSteps()
+        {
+            if (HasHeldInputs) manualGesture = true;
+            nextAutomaticStep = double.PositiveInfinity;
+        }
+
+        public void UpdateAutomaticSteps()
+        {
+            if (manualGesture || !HasHeldInputs || realTime() < nextAutomaticStep) return;
+            extendHeldStep();
+            // A stalled frame must never create a burst of hidden editor steps.
+            nextAutomaticStep = realTime() + AutoStepInterval;
+        }
+
+        private void extendHeldStep()
         {
 			foreach (Note note in held.Values)
 			{
@@ -90,6 +128,7 @@ namespace osu.Game.Rulesets.Shred.Edit
         public void Navigate(double target)
         {
             if (!double.IsFinite(target)) return;
+            UseManualSteps();
             target = Math.Max(0, target);
             foreach (Note note in held.Values.Where(n => n.Sustain))
             {
@@ -103,6 +142,8 @@ namespace osu.Game.Rulesets.Shred.Edit
 
         public void Finish()
         {
+            manualGesture = false;
+            nextAutomaticStep = double.PositiveInfinity;
             held.Clear();
             pickModifiers.Clear();
             currentChord.Clear();
@@ -112,7 +153,9 @@ namespace osu.Game.Rulesets.Shred.Edit
 		private void finishRelease()
 		{
 			if (HasHeldInputs) return;
-			// Empty Step already moved to the LN end. Keep this decision for the
+            manualGesture = false;
+            nextAutomaticStep = double.PositiveInfinity;
+			// The forward step already moved to the LN end. Keep this decision for the
 			// entire gesture so the order of chord releases cannot add a step.
 			if (!gestureHasSustain) advance();
 			gestureHasSustain = false;

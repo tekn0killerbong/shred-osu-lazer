@@ -18,6 +18,7 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
     {
         [Resolved] private ShredPlayfield field { get; set; }
         private ShredNoteVisual visual;
+        public ShredNoteVisual NoteVisual => visual;
         private readonly Container nested = new Container { RelativeSizeAxes = Axes.Both };
         private DrawableShredHoldHead head;
         public bool Hidden { get; set; }
@@ -26,6 +27,9 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
         public bool HeadJudged => HitObject.IsLong ? head?.Judged == true : Judged;
         public bool HeadHit => HitObject.IsLong ? head?.Result?.IsHit == true : Result?.IsHit == true;
         public bool IsHolding => HitObject.IsLong && HeadHit && !Judged;
+        internal ShredJudgementResult HeadResult => (HitObject.IsLong ? head?.Result : Result) as ShredJudgementResult;
+        public bool HasSharedOpenSustain => HitObject.IsOpenLong && HeadHit
+            && HeadResult is { SharedOpenSustain: true };
         public double HeadOffset => Time.Current - HitObject.StartTime;
 		protected override double InitialLifetimeOffset
 		{
@@ -68,14 +72,17 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
                 return field.RequestChordHit(this, pickTime ?? Time.Current, picked);
             return CommitHead(pickTime ?? Time.Current, picked);
         }
-        public bool CommitHead(double pickTime, bool picked)
+        public bool CommitHead(double pickTime, bool picked) => CommitHead(pickTime, picked, false);
+
+        internal bool CommitHead(double pickTime, bool picked, bool sharedOpenSustain)
         {
             if (HeadJudged) return false;
             double offset = pickTime - HitObject.StartTime;
-            if (HitObject.IsLong) return head?.TryHit(offset, picked && HitObject.Articulation == Gameplay.ShredPracticeArticulation.HammerPull) == true;
+            if (HitObject.IsLong) return head?.TryHit(offset, picked && HitObject.Articulation == Gameplay.ShredPracticeArticulation.HammerPull,
+                sharedOpenSustain && HitObject.IsOpenLong) == true;
             HitResult result = HitObject.TimingWindows.ResultFor(offset);
             if (!result.IsHit()) return false;
-            if (picked && HitObject.Articulation == Gameplay.ShredPracticeArticulation.HammerPull) result = HitResult.Good;
+            if (picked && HitObject.Articulation == Gameplay.ShredPracticeArticulation.HammerPull) result = HitResult.Ok;
             ApplyResult((judgement, saved) =>
             {
                 judgement.Type = saved.result;
@@ -122,7 +129,7 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
                 HitResult result = HitObject.TimingWindows.ResultFor(timeOffset);
                 if (result.IsHit()) ApplyResult(result);
             }
-            else if (timeOffset >= HitObject.TimingWindows.WindowFor(HitResult.Miss)
+            else if (ShredInputJudgement.IsExpired(HitObject.TimingWindows, timeOffset)
                 && field?.HasPendingPick(this) != true)
             {
                 if (field != null && !HitObject.IsWham) field.ExpireChord(this);
@@ -152,8 +159,6 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
             if (state == ArmedState.Idle) { frozen = false; return; }
             if (state == ArmedState.Hit)
             {
-                if (HitObject.IsWham) field.ShowWhamSuccess();
-                else field.ShowSuccess(HitObject);
                 frozenPosition = field.PositionAt(HitObject, HitObject.IsLong ? HitObject.EndTime : HitObject.StartTime);
                 frozen = true;
                 this.FadeOut(35).Expire();
@@ -161,7 +166,7 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
             else
             {
                 // Keep a failed sustain visible until its tail reaches judgement.
-                double delay = HitObject.IsLong ? Math.Max(0, HitObject.EndTime - Time.Current) : 0;
+                double delay = HitObject.IsLong ? Math.Max(0, HitObject.EndTime - HitStateUpdateTime) : 0;
                 this.Delay(delay).FadeOut(field.Skin.MissFadeMs).Expire();
             }
         }
@@ -175,17 +180,20 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
         protected override JudgementResult CreateResult(Judgement judgement)
             => new ShredJudgementResult(HitObject, judgement);
 
-        public bool TryHit(double offset, bool pickedHammerPull = false)
+        public bool TryHit(double offset, bool pickedHammerPull = false) => TryHit(offset, pickedHammerPull, false);
+
+        internal bool TryHit(double offset, bool pickedHammerPull, bool sharedOpenSustain)
         {
             if (Judged) return false;
             HitResult result = HitObject.HitWindows.ResultFor(offset);
             if (!result.IsHit()) return false;
-            if (pickedHammerPull) result = HitResult.Good;
+            if (pickedHammerPull) result = HitResult.Ok;
             ApplyResult((judgement, saved) =>
             {
                 judgement.Type = saved.result;
                 ((ShredJudgementResult)judgement).PickOffset = saved.offset;
-            }, (result, offset));
+                ((ShredJudgementResult)judgement).SharedOpenSustain = saved.sharedOpenSustain;
+            }, (result, offset, sharedOpenSustain));
             return true;
         }
         public void CheckExpiry() => UpdateResult(false);
@@ -200,12 +208,6 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
         }
         protected override void UpdateHitStateTransforms(ArmedState state)
         {
-            // Animate the played note at onset as well as at hold completion.
-            if (state == ArmedState.Hit)
-            {
-                if (HitObject.Parent.IsWham) field.ShowWhamSuccess();
-                else field.ShowSuccess(HitObject.Parent, completion: false);
-            }
             // Keep the onset result available for the parent sustain until its
             // release has resolved. The head itself has no visual animation.
             LifetimeEnd = Math.Max(HitObject.Parent.EndTime, HitObject.StartTime + HitObject.HitWindows.WindowFor(HitResult.Miss)) + 500;
@@ -217,7 +219,7 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
                 HitResult result = HitObject.HitWindows.ResultFor(timeOffset);
                 if (result.IsHit()) ApplyResult(result);
             }
-            else if (timeOffset >= HitObject.HitWindows.WindowFor(HitResult.Miss)
+            else if (ShredInputJudgement.IsExpired(HitObject.HitWindows, timeOffset)
                 && field?.HasPendingPick(HitObject.Parent) != true)
             {
                 if (field != null && !HitObject.Parent.IsWham) field.ExpireChord(HitObject.Parent);
@@ -228,9 +230,13 @@ namespace osu.Game.Rulesets.Shred.Objects.Drawables
 
     public static class ShredInputJudgement
     {
+        // Great includes its late boundary. Expire only after it, including
+        // when there is no input; the wider Miss window is early-only.
+        public static bool IsExpired(HitWindows windows, double offset)
+            => offset > windows.WindowFor(HitResult.Great);
         public static bool IsTooEarlyToTarget(HitWindows windows, double offset)
             => offset < -windows.WindowFor(HitResult.Miss);
         public static bool IsWrongPickInWindow(HitWindows windows, double offset)
-            => offset >= -windows.WindowFor(HitResult.Miss) && offset <= windows.WindowFor(HitResult.Miss);
+            => offset >= -windows.WindowFor(HitResult.Miss) && offset <= windows.WindowFor(HitResult.Great);
     }
 }

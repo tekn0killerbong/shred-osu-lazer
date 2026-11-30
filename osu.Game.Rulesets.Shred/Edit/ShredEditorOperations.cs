@@ -15,6 +15,17 @@ namespace osu.Game.Rulesets.Shred.Edit
 
         public static double DragDuration(double originalStart, double originalEnd) => Math.Max(0, originalEnd - originalStart);
 
+        // OPEN sustains share their row's OPEN lane, not its five fret lanes.
+        // Clamp during a gesture as well as at commit, so their preview never
+        // extends beyond a later OPEN head. Touching that head is valid.
+        public static ShredHitObject NextOpenHead(ShredHitObject note, IEnumerable<ShredHitObject> source)
+        {
+            if (note.IsWham || note.Fret != 0) return null;
+            return source.Where(n => n != note && !n.IsWham && n.Fret == 0 && n.Row == note.Row
+                    && n.StartTime > note.StartTime && !ShredChordRules.SameChordTime(n.StartTime, note.StartTime))
+                .OrderBy(n => n.StartTime).FirstOrDefault();
+        }
+
         public static double DragTime(double originalTime, double mouseStartTime, double mouseEndTime, Func<double, double> snap)
         {
             return originalTime + DragDelta(originalTime, mouseStartTime, mouseEndTime, snap);

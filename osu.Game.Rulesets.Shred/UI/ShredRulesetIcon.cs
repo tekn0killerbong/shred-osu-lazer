@@ -25,6 +25,8 @@ namespace osu.Game.Rulesets.Shred.UI
                 Compatibility.ShredEditorTestPlayback.Install(osuGame, game);
             if (manager != null && storage != null)
                 Compatibility.ShredLegacyExport.Install(manager, storage);
+            if (manager != null && storage != null && realm != null)
+                Compatibility.ShredNativeImport.Install(manager, storage, realm);
             if (manager != null && realm != null && game != null && selected != null)
                 Compatibility.ShredAutoImport.Install(manager, realm, game, selected);
 #endif

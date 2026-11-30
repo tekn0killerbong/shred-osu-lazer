@@ -43,6 +43,14 @@ internal partial class Revision54EditorRateChecks : OsuGame
 	private bool revision67Only;
 	private bool revision68Only;
 	private bool revision70Only;
+	private bool revision71Only;
+    private bool revision72Only;
+    private bool revision75NativeOnly;
+    private bool revision76OpenLnOnly;
+    private bool revision81SharedOpenReplayOnly;
+    private bool revision74ImportOnly;
+    private bool revision74MetadataOnly;
+    private string revision74ArchivePath;
 	private bool restart57;
 	private osu.Framework.Input.UserInputManager pointerInput;
 	protected override osu.Framework.Input.UserInputManager CreateUserInputManager()
@@ -73,6 +81,13 @@ internal partial class Revision54EditorRateChecks : OsuGame
 		if (revision67Only) steps = runRevision67EditorSteps();
 		if (revision68Only) steps = runRevision68EditorSteps();
 		if (revision70Only) steps = runRevision70EditorSteps();
+		if (revision72Only) steps = runRevision72EditorSteps();
+		if (revision71Only) steps = runRevision71Steps();
+        if (revision75NativeOnly) steps = runRevision75NativeSteps();
+        if (revision76OpenLnOnly) steps = runRevision76OpenLnEditorSteps();
+        if (revision81SharedOpenReplayOnly) steps = runRevision81SharedOpenReplaySteps();
+        if (revision74ImportOnly) steps = runRevision74ImportSteps();
+        if (revision74MetadataOnly) steps = runRevision74MetadataSteps();
         Scheduler.AddDelayed(tick, 20, true);
     }
     private void tick()
@@ -85,6 +100,13 @@ internal partial class Revision54EditorRateChecks : OsuGame
             if (pending != null && !pending()) return;
             if (steps.MoveNext()) { pending = steps.Current; return; }
             passed = true;
+            if (revision81SharedOpenReplayOnly) { Console.WriteLine($"PASS v0.3.0 shared Open LN replay: {checks} actual replay lifecycle checks"); Exit(); return; }
+            if (revision76OpenLnOnly) { Console.WriteLine($"PASS v0.3.0 Open LN: {checks} editor integration checks"); Exit(); return; }
+            if (revision75NativeOnly) { Console.WriteLine($"PASS v0.3.0 native: {checks} native format integration checks"); Exit(); return; }
+            if (revision74ImportOnly) { Console.WriteLine($"PASS v0.3.0: {checks} import/export integration checks"); Exit(); return; }
+            if (revision74MetadataOnly) { Console.WriteLine($"PASS v0.3.0: {checks} metadata sync integration checks"); Exit(); return; }
+            if (revision72Only) { Console.WriteLine($"PASS v0.2.0 (v72): {checks} recorder/editor/export integration checks"); Exit(); return; }
+            if (revision71Only) { Console.WriteLine($"PASS v0.1.2 (v71): {checks} gameplay lifecycle checks"); Exit(); return; }
             if (revision70Only) { Console.WriteLine($"PASS v0.1.1 (v70): {checks} editor zoom and scroll-default checks"); Exit(); return; }
             if (revision68Only) { Console.WriteLine($"PASS v68: {checks} editor checks"); Exit(); return; }
             if (revision67Only) { Console.WriteLine($"PASS v67: {checks} musical group checks"); Exit(); return; }
@@ -272,7 +294,7 @@ internal partial class Revision54EditorRateChecks : OsuGame
         return path;
     }
     public static void Run(bool creationOnly = false, bool timingOnly = false, bool composeOnly = false,
-		bool revision57 = false, bool revision58 = false, bool revision59 = false, bool revision60 = false, bool revision61 = false, string persistenceFolder = null, bool restart = false, bool revision62 = false, bool revision63 = false, bool revision64 = false, bool revision65 = false, bool revision66 = false, bool revision67 = false, bool revision68 = false, bool revision70 = false)
+		bool revision57 = false, bool revision58 = false, bool revision59 = false, bool revision60 = false, bool revision61 = false, string persistenceFolder = null, bool restart = false, bool revision62 = false, bool revision63 = false, bool revision64 = false, bool revision65 = false, bool revision66 = false, bool revision67 = false, bool revision68 = false, bool revision70 = false, bool revision71 = false, bool revision72 = false, bool revision74Import = false, bool revision74Metadata = false, string importArchive = null, bool revision75Native = false, bool revision76OpenLn = false, bool revision81SharedOpenReplay = false)
     {
         string folder = Path.Combine(Path.GetTempPath(), "shred-v54-rates-" + Guid.NewGuid());
 		if (persistenceFolder != null) folder = persistenceFolder;
@@ -299,6 +321,14 @@ internal partial class Revision54EditorRateChecks : OsuGame
 		game.revision67Only = revision67;
 		game.revision68Only = revision68;
 		game.revision70Only = revision70;
+		game.revision71Only = revision71;
+        game.revision72Only = revision72;
+        game.revision75NativeOnly = revision75Native;
+        game.revision76OpenLnOnly = revision76OpenLn;
+        game.revision81SharedOpenReplayOnly = revision81SharedOpenReplay;
+        game.revision74ImportOnly = revision74Import;
+        game.revision74MetadataOnly = revision74Metadata;
+        game.revision74ArchivePath = importArchive;
 		game.restart57 = restart;
         host.Run(game);
         if (!game.passed || game.failure != null) throw new Exception("Editor rate test failed; logs: " + folder, game.failure);

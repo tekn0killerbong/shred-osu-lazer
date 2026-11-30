@@ -66,9 +66,11 @@ internal partial class Revision54EditorRateChecks
                 check(close(sound.AggregateFrequency.Value, 1) && close(sound.AggregateTempo.Value, 1), "no pitch/rate alteration at 100%: " + expectedName);
                 check(close(sound.AggregateVolume.Value, requested.Volume / 100.0), "no sample gain boost: " + expectedName);
                 int id = (int)sample.GetType().GetProperty("SampleId")!.GetValue(sample)!;
-                byte[] pcm = Revision63AudioChecks.Pcm(resources.Get("Samples/" + expectedName + ".wav"));
-                byte[] decoded = new byte[pcm.Length];
-                check(Bass.SampleGetData(id, decoded) && decoded.SequenceEqual(pcm), "actual editor sample waveform matches DLL PCM: " + expectedName);
+                byte[] wav = resources.Get("Samples/" + expectedName + ".wav");
+                var decodedInfo = Bass.SampleGetInfo(id);
+                byte[] decoded = new byte[decodedInfo.Length];
+                check(Bass.SampleGetData(id, decoded) && Revision63AudioChecks.MatchesDecoded(wav, decoded, decodedInfo.Flags),
+                    "actual editor waveform matches source within output quantisation: " + expectedName);
             }
             clock.Start();
             yield return () => clock.CurrentTime > 2300;

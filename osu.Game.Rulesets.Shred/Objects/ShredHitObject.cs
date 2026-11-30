@@ -54,6 +54,8 @@ namespace osu.Game.Rulesets.Shred.Objects
 		public bool IsLong => Duration > 0;
         public bool IncludeInTimingDistribution => !IsLong;
 		public bool IsWham => Articulation == ShredPracticeArticulation.Wham;
+		public bool IsOpen => !IsWham && Fret == 0;
+		public bool IsOpenLong => IsOpen && IsLong;
 		protected override void CreateNestedHitObjects(CancellationToken cancellationToken)
 		{
 			base.CreateNestedHitObjects(cancellationToken);

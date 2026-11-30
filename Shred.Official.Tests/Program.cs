@@ -8,6 +8,24 @@ using osu.Game.Rulesets.Shred.Beatmaps;
 using osu.Game.Rulesets.Shred.Objects;
 using osu.Game.Rulesets.Shred.Gameplay;
 using Decoder = osu.Game.Beatmaps.Formats.Decoder;
+if (args.Length > 0 && args[0] == "--v82-shred-press-rows") { GameplayChecks.RunRevision82ShredPressRows(); return; }
+if (args.Length > 0 && args[0] == "--v81-open-ln-shared") { GameplayChecks.RunRevision81SharedOpenLn(); return; }
+if (args.Length > 0 && args[0] == "--v81-open-ln-replay") { Revision54EditorRateChecks.Run(revision81SharedOpenReplay: true); return; }
+if (args.Length > 0 && args[0] == "--v80-open-shred-anchors") { GameplayChecks.RunRevision80OpenShredAnchors(args.Contains("--anchors-only")); return; }
+if (args.Length > 0 && args[0] == "--v78-open-hp") { GameplayChecks.RunRevision78OpenHammerPull(); return; }
+if (args.Length > 0 && args[0] == "--v77-open-ln-shred") { GameplayChecks.RunRevision77OpenLnShred(); return; }
+if (args.Length > 0 && args[0] == "--v76-open-codec") { Revision76OpenLnCodecChecks.Run(); return; }
+if (args.Length > 0 && args[0] == "--v76-open-ln-editor") { Revision54EditorRateChecks.Run(revision76OpenLn: true); return; }
+if (args.Length > 0 && args[0] == "--v76-open-ln-gameplay") { GameplayChecks.RunRevision76OpenLn(); return; }
+if (args.Length > 0 && args[0] == "--v75-native") { Revision54EditorRateChecks.Run(revision75Native: true); return; }
+if (args.Length > 0 && args[0] == "--v74-import") { Revision54EditorRateChecks.Run(revision74Import: true, importArchive: args.Skip(1).FirstOrDefault()); return; }
+if (args.Length > 0 && args[0] == "--v74-metadata") { Revision54EditorRateChecks.Run(revision74Metadata: true); return; }
+if (args.Length > 0 && args[0] == "--v74-recovery") { Revision74NativeRecoveryChecks.Run(); return; }
+if (args.Length > 0 && args[0] == "--v73-gameplay") { GameplayChecks.RunRevision73(); return; }
+if (args.Length > 0 && args[0] == "--v72-editor") { Revision54EditorRateChecks.Run(revision72: true); return; }
+if (args.Length > 0 && args[0] == "--v72") { Revision72Checks.Run(); return; }
+if (args.Length > 0 && args[0] == "--v72-gameplay") { GameplayChecks.RunRevision72(); return; }
+if (args.Length > 0 && args[0] == "--v71-lifecycle") { Revision54EditorRateChecks.Run(revision71: true); return; }
 if (args.Length > 0 && args[0] == "--v70-editor") { Revision54EditorRateChecks.Run(revision70: true); return; }
 if (args.Length > 0 && args[0] == "--v69-gameplay") { GameplayChecks.RunRevision69(); return; }
 if (args.Length > 0 && args[0] == "--v68-snap") { Revision68SnapChecks.Run(); return; }

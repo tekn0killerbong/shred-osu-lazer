@@ -51,6 +51,29 @@ namespace osu.Game.Rulesets.Shred.Edit
 			return position + span;
 		}
 
+        // Measure a musical distance, not a snap to a preceding grid line.
+        // At a timing boundary the interval on its left uses the preceding BPM.
+        public static double BeforeByBeats(ControlPointInfo controlPoints, double position, double beats)
+        {
+            var points = controlPoints.TimingPoints;
+            if (points.Count == 0) return position - beats * controlPoints.TimingPointAt(position).BeatLength;
+            int low = 0, high = points.Count;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                if (points[middle].Time < position) low = middle + 1;
+                else high = middle;
+            }
+            for (int index = Math.Max(0, low - 1); index > 0; index--)
+            {
+                double available = (position - points[index].Time) / points[index].BeatLength;
+                if (beats <= available) return position - beats * points[index].BeatLength;
+                beats -= available;
+                position = points[index].Time;
+            }
+            return position - beats * points[0].BeatLength;
+        }
+
 		public static IEnumerable<ShredGridTick> Enumerate(ControlPointInfo controlPoints, int divisor, double start, double end)
 		{
 			if (divisor <= 0 || end < start) yield break;

@@ -104,7 +104,7 @@ internal static partial class GameplayChecks
 			game.Seek(1000); game.Press(106); game.Press(107);
 			check(chord.All(n => !n.HeadJudged), "anchor cannot bypass missing frets");
 			double fretTime = 1020;
-			if (late) fretTime = 1080;
+			if (late) fretTime = 1000 + chord[0].HitObject.TimingWindows.WindowFor(global::osu.Game.Rulesets.Scoring.HitResult.Great) + 5;
 			game.Seek(fretTime); game.Press(100); game.Press(101); game.Press(102);
 			check(chord.All(n => n.HeadHit == !late), "late fret correction keeps Great boundary");
 		}
@@ -114,7 +114,7 @@ internal static partial class GameplayChecks
 			var chord = Enumerable.Range(1, 3).Select(f => game.Add(1000, 0, f)).ToArray();
 			game.Seek(500); game.Press(105); game.Press(106);
 			game.Seek(1000); game.Press(100); game.Press(101); game.Press(102); game.Press(107);
-			check(chord.All(n => !n.HeadJudged), "two old anchors cannot replace fresh mobile picks");
+			check(chord.All(n => n.HeadHit), "two held picks and a fresh third pick complete the chord");
 		}
 		using (var game = new TestSession())
 		{

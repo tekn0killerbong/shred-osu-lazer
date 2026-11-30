@@ -53,31 +53,58 @@ namespace osu.Game.Rulesets.Shred.Replays
                     current.Add(note);
                 }
             }
+            // One pick can carry an open sustain while the others attack notes.
+            // Move that contact to the first fresh key of the next chord before
+            // releasing the old key, so even four-note chords keep continuous
+            // coverage and can still use every pick for their new attack.
+            int[] sustainPick = { -1, -1 };
+            double[] sustainUntil = new double[2];
             foreach (var chord in chords.OrderBy(c => c[0].StartTime).ThenBy(c => c[0].Row))
-			{
-				double startTime = chord[0].StartTime;
-				int row = chord[0].Row;
-				bool needsPick = chord.Any(n => n.Articulation == ShredPracticeArticulation.Pick);
-                if (needsPick)
+            {
+                double startTime = chord[0].StartTime;
+                int row = chord[0].Row;
+                if (sustainUntil[row] <= startTime) sustainPick[row] = -1;
+                bool needsPick = chord.Any(n => n.Articulation == ShredPracticeArticulation.Pick);
+                bool openHammerPull = !needsPick && chord.All(n => n.Fret == 0);
+                if (openHammerPull)
                 {
-                    int count = ShredChordRules.PickCount(chord.Where(n => n.Articulation == ShredPracticeArticulation.Pick)
-                        .Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.Fret)));
-                    int[] order = Enumerable.Range(0, 4).OrderBy(_ => random.Next()).ToArray();
-                    for (int i = 0; i < count; i++)
-                    {
-                        ShredAction pick = (ShredAction)(105 + row * 9 + order[i % 4]);
-                        change(startTime + i * 0.002, pick, 1);
-                        change(startTime + i * 0.002 + 0.001, pick, -1);
-                    }
-                }
-                else if (chord.All(n => n.Fret == 0))
-                {
-                    // An open HP requires a real release edge, never an idle open row.
+                    // An open HP requires a real release edge, never an idle row.
                     ShredAction fret = (ShredAction)(100 + row * 9);
                     change(startTime - 0.02, fret, 1);
                     change(startTime, fret, -1);
                 }
-			}
+                var openSustain = chord.FirstOrDefault(n => n.IsOpenLong);
+                if (!needsPick && openSustain == null) continue;
+
+                int count = Math.Max(1, ShredChordRules.PickCount(chord.Where(n => n.Articulation == ShredPracticeArticulation.Pick)
+                    .Aggregate(0, (mask, n) => mask | ShredChordRules.MaskFor(n.Fret))));
+                int previousPick = sustainPick[row];
+                int[] order = Enumerable.Range(0, 4).OrderBy(i => i == previousPick).ThenBy(_ => random.Next()).ToArray();
+                for (int i = 0; i < count; i++)
+                {
+                    int index = order[i % 4];
+                    ShredAction pick = (ShredAction)(105 + row * 9 + index);
+                    double time = startTime + i * 0.002;
+                    // Let the HP's release gesture enter the atomic chord first.
+                    if (openHammerPull) time += 0.001;
+                    change(time, pick, 1);
+                    if (i == 0 && previousPick >= 0)
+                    {
+                        ShredAction previous = (ShredAction)(105 + row * 9 + previousPick);
+                        change(time + 0.0005, previous, -1);
+                        change(sustainUntil[row], previous, 1); // cancel its old planned release
+                        change(sustainUntil[row], pick, -1);
+                        sustainPick[row] = index;
+                    }
+                    else if (i == 0 && openSustain != null)
+                    {
+                        sustainPick[row] = index;
+                        sustainUntil[row] = Math.Max(time + 0.01, openSustain.EndTime - 0.01);
+                        change(sustainUntil[row], pick, -1);
+                    }
+                    else change(time + 0.001, pick, -1);
+                }
+            }
 			var held = new Dictionary<ShredAction, int>();
 			Frames.Add(new ShredReplayFrame { Time = events.Keys.DefaultIfEmpty(0).Min() - 1 });
 			foreach (var item in events)

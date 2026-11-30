@@ -38,7 +38,11 @@ namespace osu.Game.Rulesets.Shred
 
         public override IEnumerable<Drawable> CreateEditorSetupSections() => new Drawable[]
         {
+#if SHRED_OFFICIAL
+            new Compatibility.ShredMetadataSection(),
+#else
             new osu.Game.Screens.Edit.Setup.MetadataSection(),
+#endif
             new Edit.ShredDifficultySection(),
             new osu.Game.Screens.Edit.Setup.ResourcesSection()
         };
@@ -111,16 +115,21 @@ namespace osu.Game.Rulesets.Shred
         public override IEnumerable<RulesetBeatmapAttribute> GetBeatmapAttributesForDisplay(IBeatmapInfo info, IReadOnlyCollection<Mod> mods)
         {
             var adjusted = GetAdjustedDisplayDifficulty(info, mods);
-            double rate = ModUtils.CalculateRateWithMods(mods);
-            yield return Scoring.ShredAccuracyDisplay.Create(info.Difficulty.OverallDifficulty, adjusted.OverallDifficulty, rate);
-            yield return new RulesetBeatmapAttribute(osu.Game.Localisation.SongSelectStrings.HPDrain, "HP", info.Difficulty.DrainRate, adjusted.DrainRate, 10);
+            yield return new RulesetBeatmapAttribute(osu.Game.Localisation.SongSelectStrings.HPDrain, "HP", info.Difficulty.DrainRate, adjusted.DrainRate, 10)
+            {
+                Description = Scoring.ShredHealthDisplay.Format(adjusted.DrainRate)
+            };
         }
+
+        public override ScoreProcessor CreateScoreProcessor() => new Scoring.ShredScoreProcessor(this);
+
+        public override HealthProcessor CreateHealthProcessor(double drainStartTime) => new Scoring.ShredHealthProcessor();
 
         public override string ShortName => "shred";
 
         public override IEnumerable<HitResult> GetValidHitResults() => new[]
         {
-            HitResult.Great, HitResult.Good, HitResult.Miss
+            HitResult.Great, HitResult.Ok, HitResult.Miss
         };
 
 

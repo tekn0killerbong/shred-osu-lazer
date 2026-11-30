@@ -39,6 +39,8 @@ namespace osu.Game.Rulesets.Shred.Edit
 		private ShredStepRecorderState recorder;
 		private ShredEditorGridMemory gridMemory;
 		private bool changing;
+        private bool wheelGesture;
+        private double scrollAccumulation;
 		private ShredPracticeArticulation? activeTool;
 		public override bool AcceptsFocus => true;
 		// Request vacant focus, never steal it from a text box or modal window.
@@ -89,7 +91,6 @@ namespace osu.Game.Rulesets.Shred.Edit
 				finishGesture();
 				if (!value.NewValue) return;
 				editorClock.Stop();
-				editorClock.Seek(Math.Max(0, composer.SnapTime(editorClock.CurrentTime)));
 				startAtCursor();
 				Scheduler.Add(() => this.GetContainingFocusManager().ChangeFocus(this));
 			});
@@ -97,21 +98,36 @@ namespace osu.Game.Rulesets.Shred.Edit
 		}
         public static bool IsMouseToolKey(Key key) => key == Key.Number1 || key == Key.Number2 || key == Key.Number3;
 
-		private void startAtCursor(bool snap = false)
+		private void startAtCursor()
         {
             double position = editorClock.CurrentTimeAccurate;
-            if (snap) position = composer.SnapTime(position);
             position = Math.Max(0, position);
-            if (Math.Abs(editorClock.CurrentTimeAccurate - position) > 0.001) editorClock.SeekSmoothlyTo(position);
-            recorder = new ShredStepRecorderState(position, nextStep, addNote, updateNote, time => editorClock.SeekSmoothlyTo(time));
+            recorder = new ShredStepRecorderState(position, nextStep, addNote, updateNote,
+                completeStep, snapPosition: composer.SnapTime);
 			activeTool = composer.RecorderArticulation;
+        }
+        private void completeStep(double position)
+        {
+            composer.SeekRecorderPosition(position);
+            // Timer and hotkey steps commit individually. Wheel adjustments
+            // share one edit until release or another recording action.
+            if (!wheelGesture) endChange();
+        }
+
+        private void endWheelGesture()
+        {
+            scrollAccumulation = 0;
+            if (!wheelGesture) return;
+            wheelGesture = false;
+            endChange();
         }
 		private double nextStep(double position)
 			=> Math.Min(editorClock.TrackLength, composer.Grid.NextStep(position));
 
-		private void beginChange()
+		private void beginChange(double position)
 		{
 			if (changing) return;
+            composer.RecorderHistory?.BeginRecorderChange(position);
 			beatmap.BeginChange();
 			changing = true;
 		}
@@ -119,13 +135,16 @@ namespace osu.Game.Rulesets.Shred.Edit
 		{
 			if (!changing) return;
 			double cursor = editorClock.CurrentTimeAccurate;
+            // Keep both ends of the action, including a whole wheel gesture.
+            // Capture before native commit callbacks can reposition the clock.
+            composer.RecorderHistory?.SetRecorderEnd(cursor);
             // TrimSustainsAt already cuts an overlapped tail at the new head.
             // Do not apply the mouse editor's former one-step chord gap here.
-			beatmap.EndChange();
+            try { beatmap.EndChange(); }
+            finally { composer.RecorderHistory?.EndRecorderChange(); }
 			// Committing a short-only gesture must not rewind its completed step.
-			if (Math.Abs(editorClock.CurrentTimeAccurate - cursor) > 0.001) editorClock.SeekSmoothlyTo(cursor);
+			if (Math.Abs(editorClock.CurrentTimeAccurate - cursor) > 0.001) composer.SeekRecorderPosition(cursor);
 			changing = false;
-			objects.Clear();
 		}
 		private static ShredPracticeArticulation articulation(ShredStepRecorderState.Note entry)
 		{
@@ -135,7 +154,7 @@ namespace osu.Game.Rulesets.Shred.Edit
 		}
 		private void addNote(ShredStepRecorderState.Note entry)
 		{
-			beginChange();
+			beginChange(entry.Start);
 			var note = new ShredHitObject
 			{
 				StartTime = entry.Start, Articulation = articulation(entry),
@@ -166,11 +185,16 @@ namespace osu.Game.Rulesets.Shred.Edit
 				objects[entry] = note;
 				note.ApplyDefaults(beatmap.ControlPointInfo, beatmap.Difficulty);
 				beatmap.Add(note);
+                // Inserts alone wait for EndChange. Queue a native live update so
+                // actual notes appear while the current step's undo transaction
+                // remains open (as it already does for LN updates).
+                beatmap.Update(note);
 			}
 		}
 		private void updateNote(ShredStepRecorderState.Note entry)
 		{
 			if (!objects.TryGetValue(entry, out ShredHitObject note)) return;
+            beginChange(recorder.Position);
 			if (note.Articulation != ShredPracticeArticulation.Pick || entry.Picked)
 				note.Articulation = articulation(entry);
 			if (entry.Sustain) note.Duration = Math.Max(0, entry.End - entry.Start);
@@ -182,6 +206,7 @@ namespace osu.Game.Rulesets.Shred.Edit
 		private void press(ShredAction action)
 		{
             if (pressed.ContainsKey(action) || !composer.RecorderArticulation.HasValue) return;
+            endWheelGesture();
             if (action == ShredAction.Wham)
 			{
 				pressed[action] = 12;
@@ -196,7 +221,6 @@ namespace osu.Game.Rulesets.Shred.Edit
 				pressed[action] = column;
 				bool picked = composer.RecorderArticulation == ShredPracticeArticulation.Pick;
 				recorder.Press(column, picked);
-				composer.Grid.SetFretPressed(row, index, true);
 				return;
 			}
 			// Fingerpicks never create OPEN notes or modify a recorded chord.
@@ -205,10 +229,13 @@ namespace osu.Game.Rulesets.Shred.Edit
 		{
 			if (!pressed.TryGetValue(action, out int column)) return;
 			pressed.Remove(action);
-			if (ShredBindingProfile.TryDecode(action, out int row, out int index) && index < 5)
-				composer.Grid.SetFretPressed(row, index, false);
 			if (column >= 0 && !pressed.Values.Contains(column)) recorder.Release(column);
-			if (!recorder.HasHeldInputs) endChange();
+            if (!recorder.HasHeldInputs)
+            {
+                endWheelGesture();
+                endChange();
+                objects.Clear();
+            }
 		}
 		private static IEnumerable<IKeyBinding> matching(IReadOnlyList<IKeyBinding> bindings, KeyDownEvent e)
 		{
@@ -294,7 +321,11 @@ namespace osu.Game.Rulesets.Shred.Edit
 				return true;
 			}
 			if ((e.Key == Key.Left || e.Key == Key.Right) && !e.ControlPressed && !e.AltPressed && !e.SuperPressed && !e.ShiftPressed)
+            {
                 composer.Playback.NotifyNavigation();
+                if (!Enabled.Value || !HasFocus || recorder?.HasHeldInputs != true)
+                    composer.RecorderHistory?.NotifyNavigation();
+            }
             if (!Enabled.Value || !HasFocus) return false;
             if (e.Key == Key.Escape)
             {
@@ -318,7 +349,7 @@ namespace osu.Game.Rulesets.Shred.Edit
 					int direction = -1;
 					if (e.ShiftPressed || e.Key == Key.Y) direction = 1;
 					changeHandler.RestoreState(direction);
-					startAtCursor(false);
+					startAtCursor();
 				}
 				return true;
 			}
@@ -331,6 +362,7 @@ namespace osu.Game.Rulesets.Shred.Edit
                 // While playing, use the native editor's larger, smooth seeks.
                 // Tiny subdivision seeks were overtaken by playback between repeats.
                 if (editorClock.IsRunning) { finishGesture(); return false; }
+                endWheelGesture();
                 double position = editorClock.CurrentTimeAccurate;
                 double target = nextStep(position);
                 if (e.Key == Key.Left)
@@ -372,12 +404,21 @@ namespace osu.Game.Rulesets.Shred.Edit
                 if ((ShredEditorAction)Convert.ToInt32(editor.Action) == ShredEditorAction.EmptyStep)
                 {
                     // With no held frets this is ordinary, repeatable forward navigation.
-                    if (!recorder.HasHeldInputs) recorder.Navigate(nextStep(editorClock.CurrentTimeAccurate));
-                    else if (!e.Repeat) recorder.EmptyStep();
+                    if (!recorder.HasHeldInputs)
+                    {
+                        composer.RecorderHistory?.NotifyNavigation();
+                        recorder.Navigate(nextStep(editorClock.CurrentTimeAccurate));
+                    }
+                    else if (!e.Repeat)
+                    {
+                        endWheelGesture();
+                        recorder.ForwardStep();
+                    }
                     composer.Playback.NotifyNavigation(recorder.Position);
                     return true;
                 }
                 if (e.Repeat || !consumedKeys.Add(e.Key)) return true;
+                endWheelGesture();
 				switch ((ShredEditorAction)Convert.ToInt32(editor.Action))
 				{
 					case ShredEditorAction.CycleGridSpacing:
@@ -422,6 +463,7 @@ namespace osu.Game.Rulesets.Shred.Edit
 		}
 		public void ApplyGridCommand(ShredEditorAction action)
         {
+            endWheelGesture();
             switch (action)
             {
                 case ShredEditorAction.IncreaseGridSpacing: divisor.SelectNext(); break;
@@ -446,11 +488,39 @@ namespace osu.Game.Rulesets.Shred.Edit
 		}
         protected override bool OnScroll(ScrollEvent e)
         {
-            if (!e.ControlPressed && !e.AltPressed && !e.SuperPressed && !e.ShiftPressed)
-                composer.Playback.NotifyNavigation();
+            if (e.ControlPressed || e.AltPressed || e.SuperPressed || e.ShiftPressed) return false;
+            if (Enabled.Value && HasFocus && !editorClock.IsRunning && recorder?.HasHeldInputs == true
+                && composer.Grid.ContainsScreen(e.ScreenSpaceMousePosition))
+            {
+                recorder.UseManualSteps();
+                double delta = e.ScrollDelta.X + e.ScrollDelta.Y;
+                if (delta == 0) return true;
+                if (scrollAccumulation != 0 && delta != 0 && Math.Sign(scrollAccumulation) != Math.Sign(delta))
+                    scrollAccumulation = Math.Sign(delta) * (1 - Math.Abs(scrollAccumulation));
+                scrollAccumulation += delta;
+                while (Math.Abs(scrollAccumulation) >= 1)
+                {
+                    wheelGesture = true;
+                    if (scrollAccumulation < 0)
+                    {
+                        recorder.ForwardStep();
+                        scrollAccumulation += 1;
+                    }
+                    else
+                    {
+                        recorder.Navigate(composer.Grid.PreviousStep(recorder.Position));
+                        scrollAccumulation -= 1;
+                    }
+                }
+                composer.Playback.NotifyNavigation(recorder.Position);
+                return true;
+            }
+            composer.RecorderHistory?.NotifyNavigation();
+            composer.Playback.NotifyNavigation();
             if (Enabled.Value && !editorClock.IsRunning) finishGesture();
             return false;
         }
+
 		protected override bool OnMouseDown(MouseDownEvent e)
 		{
             if (e.Button == MouseButton.Left && composer.Grid.ContainsScreen(e.ScreenSpaceMousePosition))
@@ -475,15 +545,17 @@ namespace osu.Game.Rulesets.Shred.Edit
 				finishGesture();
 				startAtCursor();
 			}
+            recorder.UpdateAutomaticSteps();
 		}
 		private void finishGesture()
 		{
+            endWheelGesture();
 			endChange();
 			recorder?.Finish();
+            objects.Clear();
 			recorder = null;
+			scrollAccumulation = 0;
 			pressed.Clear(); physicalKeys.Clear(); actionCounts.Clear(); consumedKeys.Clear();
-			if (composer != null) composer.Grid.ResetFretPresses();
-			endChange();
 		}
 		protected override void Dispose(bool isDisposing)
 		{

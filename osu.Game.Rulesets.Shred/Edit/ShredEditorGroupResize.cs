@@ -43,10 +43,13 @@ namespace osu.Game.Rulesets.Shred.Edit
                 double start = pair.Value.start;
                 double end = pair.Value.end;
                 end += delta;
+                var nextOpen = ShredEditorOperations.NextOpenHead(note, Beatmap.HitObjects.OfType<ShredHitObject>());
+                bool limited = nextOpen != null && end > nextOpen.StartTime;
+                if (limited) end = nextOpen.StartTime;
                 if (Math.Abs(note.StartTime - start) < 0.001 && Math.Abs(note.EndTime - end) < 0.001) continue;
                 note.StartTime = start;
                 note.Duration = end - start;
-				note.TailSnapDivisor = composer.CurrentSnapDivisor;
+				note.TailSnapDivisor = limited ? nextOpen.HeadSnapDivisor : composer.CurrentSnapDivisor;
                 note.ApplyDefaults(Beatmap.ControlPointInfo, Beatmap.Difficulty);
                 Beatmap.Update(note);
             }

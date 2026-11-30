@@ -15,11 +15,11 @@ namespace osu.Game.Rulesets.Shred.Compatibility
                 throw new InvalidOperationException("L'adaptation Shred exige une carte d'éditeur détachée.");
             // Only this detached editor identity uses mode 3 to retain scroll-speed effects. The installed ruleset
             // and database identity stay custom, including while the editor is open.
-            if (!ShredAutoImport.HasTag(editor.Metadata.Tags))
-                editor.Metadata.Tags = (editor.Metadata.Tags + " " + ShredAutoImport.Tag).Trim();
+            editor.Metadata.Tags = ShredAutoImport.WithoutTag(editor.Metadata.Tags);
             var identity = editor.BeatmapInfo.Ruleset.Clone();
             identity.OnlineID = 3;
             editor.BeatmapInfo.Ruleset = identity;
+            ShredNativeAuxiliary.RestoreEditorSkin(editor);
             var processor = new Beatmaps.ShredEditorBeatmapProcessor(editor);
             processor.PreProcess();
             return processor;

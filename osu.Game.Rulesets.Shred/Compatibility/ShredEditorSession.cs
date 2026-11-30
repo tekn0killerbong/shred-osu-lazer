@@ -16,10 +16,12 @@ namespace osu.Game.Rulesets.Shred.Compatibility
     {
         private static readonly ConditionalWeakTable<EditorBeatmap, ShredEditorHistory> histories = new ConditionalWeakTable<EditorBeatmap, ShredEditorHistory>();
         [Resolved] private EditorBeatmap beatmap { get; set; }
+        [Resolved] private EditorClock editorClock { get; set; }
         [Resolved(canBeNull: true)] private Editor editor { get; set; }
         private ScreenStack stack;
         private bool testing;
         private ShredEditorHistory selectionHistory;
+        internal ShredEditorHistory History => selectionHistory;
 		private Edit.ShredHitObjectComposer composer;
         private bool timelineSelectionInstalled;
         protected override void Update()
@@ -28,15 +30,17 @@ namespace osu.Game.Rulesets.Shred.Compatibility
             if (!timelineSelectionInstalled) timelineSelectionInstalled = Edit.ShredTimelineSelection.Install(editor, beatmap);
         }
         [BackgroundDependencyLoader]
-        private void load(IEditorChangeHandler changeHandler, osu.Game.Beatmaps.BeatmapManager manager, osu.Framework.Platform.Storage storage, Edit.ShredHitObjectComposer composer, osu.Game.Configuration.OsuConfigManager config)
+        private void load(IEditorChangeHandler changeHandler, osu.Game.Beatmaps.BeatmapManager manager, osu.Framework.Platform.Storage storage, Edit.ShredHitObjectComposer composer, osu.Game.Configuration.OsuConfigManager config, osu.Game.Database.RealmAccess realm)
         {
 			this.composer = composer;
 #if SHRED_OFFICIAL
             ShredLegacyExport.Install(manager, storage);
+            ShredNativeImport.Install(manager, storage, realm);
 #endif
             if (changeHandler is EditorChangeHandler history)
             {
-                selectionHistory = histories.GetValue(beatmap, b => new ShredEditorHistory(b, history));
+                selectionHistory = histories.GetValue(beatmap, b => new ShredEditorHistory(b, history, editorClock));
+                selectionHistory.RecorderPositionRestored += seekRecorderHistory;
             }
             beatmap.HitObjectAdded += trimInsertedSustains;
 			config.BindWith(osu.Game.Configuration.OsuSetting.EditorAdjustExistingObjectsOnTimingChanges, composer.SnapState.MoveWithTiming);
@@ -54,11 +58,18 @@ namespace osu.Game.Rulesets.Shred.Compatibility
             composer.ResolveTailConflicts(new[] { note });
         }
 
+        private void seekRecorderHistory(double time)
+        {
+            selectionHistory.SeekRecorderPosition(time);
+            composer.Playback.NotifyNavigation(editorClock.CurrentTimeAccurate);
+        }
+
         public void FinishInputFrame()
         {
             var mouse = GetContainingInputManager()?.CurrentState.Mouse;
             bool dragging = mouse != null && (mouse.Buttons.IsPressed(osuTK.Input.MouseButton.Left)
                 || mouse.Buttons.IsPressed(osuTK.Input.MouseButton.Right));
+            selectionHistory?.ObserveNavigation();
             selectionHistory?.FinishFrame(dragging);
         }
         protected override void LoadComplete()
@@ -87,6 +98,7 @@ namespace osu.Game.Rulesets.Shred.Compatibility
         }
         protected override void Dispose(bool isDisposing)
         {
+            if (selectionHistory != null) selectionHistory.RecorderPositionRestored -= seekRecorderHistory;
 			if (composer != null)
 			{
 				composer.SnapState.CanEdit = null;

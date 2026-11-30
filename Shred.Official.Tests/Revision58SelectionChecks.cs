@@ -55,11 +55,16 @@ internal partial class Revision54EditorRateChecks
             string label = $"tail row={row}, grid=1/{divisor}, occupied={occupied}";
             double halfHeadTime = grid.NoteSize(2).Y / 2 / Math.Abs(grid.Travel(row).Y) * grid.VisibleTime;
             double edge = occupied ? 2000 - halfHeadTime : 2000;
-            double precedingQuarter = (Math.Ceiling(edge / 125 - 0.000001) - 1) * 125;
-            double handleTime = (precedingQuarter + edge) / 2;
-            check(grid.EndHandleContains(sustain, screen(handleTime)), label + " has a resize zone before the tail head even when zoomed out");
-            check(!grid.EndHandleContains(sustain, screen(precedingQuarter - 5)) && grid.NoteContains(sustain, screen(precedingQuarter - 5)),
-                label + " body before the previous common 1/4 tick stays movable");
+            double handleStart = 2000 - 500 * 3.0 / 16;
+            double handleTime = edge > handleStart ? (handleStart + edge) / 2 : (handleStart + 2000) / 2;
+            Vector2 handlePoint(double time) => grid.ToScreenSpace(grid.PositionAt(sustain.Column, time)
+                + new Vector2(edge <= handleStart ? grid.NoteSize(2).X / 2 + 2 * grid.Unit : 0, 0));
+            check(grid.EndHandleContains(sustain, handlePoint(handleTime)), label + " has a resize zone before the tail head even when zoomed out");
+            // At wide zoom the endpoint head can extend past the resize zone.
+            // Check body movement outside both that zone and the head surface.
+            double bodyTime = Math.Min(handleStart, edge) - 5;
+            check(!grid.EndHandleContains(sustain, screen(bodyTime)) && grid.NoteContains(sustain, screen(bodyTime)),
+                label + " body beyond the final 3/16 beat stays movable");
             check(grid.EndHandleContains(sustain, screen(2000)) == !occupied,
                 label + " resize reaches the end only when no head occupies it");
             if (occupied)
@@ -76,7 +81,7 @@ internal partial class Revision54EditorRateChecks
                         label + $" entire tail note owns point {x},{y}");
                 }
             }
-            foreach (var step in drag58(screen(handleTime), screen(handleTime - 250))) yield return step;
+            foreach (var step in drag58(handlePoint(handleTime), handlePoint(handleTime - 250))) yield return step;
             check(sustain.StartTime == 1000 && sustain.EndTime == 1750 && partner.StartTime == 1000 && partner.EndTime == 1750,
                 label + " dragging the zone resizes all selected LNs without moving their heads");
             if (occupied) check(atTail.StartTime == 2000, label + " resize does not move the overlapping note");

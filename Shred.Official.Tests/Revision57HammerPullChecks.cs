@@ -33,7 +33,9 @@ internal static partial class GameplayChecks
             foreach (int fret in frets) game.Press(key + fret);
             if (chord.Any(note => !note.HeadHit || hammerPullHeadResult(note) != HitResult.Great))
                 throw new Exception($"HPs must work without any pick: row={row}, count={count}, reverse={reverse}, offset={offset}, duration={duration}, start={start}");
-            game.Seek(1250);
+            // Release outside the next HP window: v72 intentionally lets
+            // releases reveal any already-held chord, including its last member.
+            game.Seek(1100);
             foreach (int fret in frets) game.Release(key + fret);
             game.Seek(1700); game.Press(key);
             if (!next.HeadHit || skipped.Result.Type != HitResult.Miss) throw new Exception("A subsequent miss must not block another HP");
@@ -87,7 +89,7 @@ internal static partial class GameplayChecks
                 int other = 100 + (1 - row) * 9;
                 game.Seek(500); game.Press(key); game.Press(other + 3);
                 game.Seek(1000); game.Release(other + 3);
-                if (target.HeadJudged) throw new Exception("Pull-offs must remain row-local");
+                if (!target.HeadHit) throw new Exception("Cross-row pull-off must hit the already-held HP");
                 game.Release(key); game.Press(key);
                 if (!target.HeadHit) throw new Exception("Own-row fret gesture must still hit");
                 cases++;

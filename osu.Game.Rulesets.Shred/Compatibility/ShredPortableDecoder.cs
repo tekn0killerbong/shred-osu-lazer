@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Runtime.CompilerServices;
 using osu.Game.Beatmaps;
 using osu.Game.Beatmaps.Formats;
 using osu.Game.IO;
@@ -18,11 +19,18 @@ namespace osu.Game.Rulesets.Shred.Beatmaps
     public sealed class ShredPortableDecoder : LegacyBeatmapDecoder
     {
         public const string Magic = "shred portable format v1";
+        public const string CarrierComment = "// Shred editor carrier v1";
+        private static readonly ConditionalWeakTable<IBeatmap, object> markedCarriers = new();
+        public static bool IsMarkedCarrier(IBeatmap beatmap) => markedCarriers.TryGetValue(beatmap, out _);
         private readonly bool nativeInput;
         public new static void Register()
         {
             AddDecoder<Beatmap>(Magic, _ => new ShredPortableDecoder());
             AddDecoder<Beatmap>("osu file format v", header => new ShredPortableDecoder(int.Parse(header.Split('v').Last(), CultureInfo.InvariantCulture), true));
+#if SHRED_OFFICIAL
+            AddDecoder<Beatmap>("{", _ => new Compatibility.ShredNativeJsonDecoder());
+            Compatibility.ShredNativeAuxiliary.Register();
+#endif
         }
         public ShredPortableDecoder(int version = 128, bool nativeInput = false) : base(version)
         {
@@ -35,11 +43,12 @@ namespace osu.Game.Rulesets.Shred.Beatmaps
             var source = new StringBuilder();
             string sourceLine;
             string sourceSection = "";
-            bool nativeShred = false;
+            bool nativeShred = false, carrierComment = false;
             while ((sourceLine = stream.ReadLine()) != null)
             {
                 source.AppendLine(sourceLine);
                 string trimmedSource = sourceLine.Trim().TrimStart('\uFEFF');
+                if (trimmedSource == CarrierComment) carrierComment = true;
                 if (trimmedSource.StartsWith("[", StringComparison.Ordinal)) sourceSection = trimmedSource;
                 if (sourceSection == "[General]" && trimmedSource.StartsWith("CustomRuleset:", StringComparison.Ordinal))
                     nativeShred = trimmedSource.Substring(trimmedSource.IndexOf(':') + 1).Trim() == "shred";
@@ -50,6 +59,7 @@ namespace osu.Game.Rulesets.Shred.Beatmaps
             {
                 // Preserve the official parser and original format version for every other map.
                 base.ParseStreamInto(input, true, output);
+                if (carrierComment) markedCarriers.GetValue(output, _ => new object());
 #if SHRED_OFFICIAL
                 for (int i = 0; i < output.HitObjects.Count; i++)
                 {
@@ -111,6 +121,7 @@ namespace osu.Game.Rulesets.Shred.Beatmaps
 			// Shred content through the standard-compatible catalogue carrier.
 			base.ParseLine(output, Section.General, "Mode:0", true);
             output.Difficulty.CircleSize = 12;
+            markedCarriers.GetValue(output, _ => new object());
             var original = new HitObject[times.Count];
             int sorted = 0;
             foreach (int index in Enumerable.Range(0, times.Count).OrderBy(i => times[i])) original[index] = output.HitObjects[sorted++];
